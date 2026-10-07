@@ -1,11 +1,19 @@
 import catalog from '../../data/factory.json' with { type: 'json' }
+import { recipesForMachine } from './recipes.js'
 
 export const SIZE = 20
 export const SCHEMA_VERSION = 2
 export const STORAGE_KEY = 'factory-simulator-v2'
 export const CONVEYOR_MACHINE_ID = 161
+export const WAREHOUSE_PICKUP_MACHINE_ID = 170
 export const machinesById = Object.fromEntries(catalog.machines.map(machine => [machine.id, machine]))
 export const resourceIds = ['ore', 'water', 'gas']
+export const directionVectors = {
+  north: { x: 0, z: -1 },
+  east: { x: 1, z: 0 },
+  south: { x: 0, z: 1 },
+  west: { x: -1, z: 0 },
+}
 
 export const emptyDraft = () => ({
   schemaVersion: SCHEMA_VERSION,
@@ -13,7 +21,20 @@ export const emptyDraft = () => ({
   looseConveyorCells: [],
   connections: [],
   limits: { ore: 0, water: 0, gas: 0 },
+  materialLimits: {},
 })
+
+export function serializeDraft(value) {
+  return JSON.stringify(sanitizeDraft(value))
+}
+
+export function deserializeDraft(value) {
+  try {
+    return sanitizeDraft(typeof value === 'string' ? JSON.parse(value) : value)
+  } catch {
+    return emptyDraft()
+  }
+}
 
 export const validCell = cell => Number.isInteger(Number(cell)) && String(Number(cell)) === String(cell) && Number(cell) >= 0 && Number(cell) < SIZE * SIZE
 export const normalizeRotation = rotation => ((Number(rotation) || 0) % 360 + 360) % 360
@@ -60,6 +81,191 @@ export function rotatePortPosition(port, footprint, rotation = 0) {
     case 270: return { x: z, z: width - 1 - x }
     default: return { x, z }
   }
+}
+
+function directionForEdge(edge) {
+  return {
+    x0: 'west',
+    xmax: 'east',
+    z0: 'north',
+    zmax: 'south',
+  }[edge] ?? null
+}
+
+function rotateDirection(direction, rotation = 0) {
+  const order = ['north', 'east', 'south', 'west']
+  const index = order.indexOf(direction)
+  return index < 0 ? null : order[(index + normalizeRotation(rotation) / 90) % order.length]
+}
+
+function adjacentCell(cell, direction) {
+  const vector = directionVectors[direction]
+  if (!vector || !validCell(cell)) return null
+  const row = Math.floor(Number(cell) / SIZE) + vector.z
+  const column = Number(cell) % SIZE + vector.x
+  return row >= 0 && row < SIZE && column >= 0 && column < SIZE ? row * SIZE + column : null
+}
+
+export function portIdFor(port) {
+  return `${port?.role ?? 'port'}-${port?.index ?? 0}`
+}
+
+function sourcePortFootprint(instance) {
+  const machine = machinesById[instance?.machineId]
+  return machine?.akedatabase?.footprint ?? {
+    width: footprintFor(instance?.machineId).width,
+    depth: footprintFor(instance?.machineId).height,
+  }
+}
+
+// Return ports in world space. `cell` is the occupied machine cell containing
+// the port; `outwardCells` are the belt cells immediately outside its boundary.
+// A corner port can legally face either of its two listed boundary edges.
+export function worldPortsForInstance(instance) {
+  if (!instance || !machinesById[instance.machineId]) return []
+  const machine = machinesById[instance.machineId]
+  const sourceFootprint = sourcePortFootprint(instance)
+  const oriented = orientedFootprintFor(instance.machineId, instance.rotation)
+  const anchor = Number(instance.anchor)
+  const anchorRow = Math.floor(anchor / SIZE)
+  const anchorColumn = anchor % SIZE
+  return (machine.akedatabase?.ports ?? []).map(port => {
+    const position = rotatePortPosition(port, sourceFootprint, instance.rotation)
+    if (!position || position.x < 0 || position.z < 0 || position.x >= oriented.width || position.z >= oriented.height) return null
+    const cell = (anchorRow + position.z) * SIZE + anchorColumn + position.x
+    const outwardCells = [...new Set((port.edges ?? [])
+      .map(directionForEdge)
+      .filter(Boolean)
+      .map(direction => rotateDirection(direction, instance.rotation))
+      .map(direction => ({ direction, cell: adjacentCell(cell, direction) }))
+      .filter(item => item.cell !== null)
+      .map(item => item.cell))]
+    return {
+      ...port,
+      id: portIdFor(port),
+      cell,
+      position,
+      outwardCells,
+      outwardDirections: [...new Set((port.edges ?? []).map(directionForEdge).filter(Boolean).map(direction => rotateDirection(direction, instance.rotation)))],
+    }
+  }).filter(Boolean)
+}
+
+function endpointPort(draft, endpoint, expectedRole) {
+  const instance = instanceById(draft?.instances, endpoint?.instanceId)
+  if (!instance) return null
+  const ports = worldPortsForInstance(instance)
+  const exact = ports.find(port => port.id === String(endpoint?.portId))
+  const rolePorts = ports.filter(port => !expectedRole || port.role === expectedRole || port.role === 'bidirectional')
+  return exact ?? rolePorts.find(port => String(port.index) === String(endpoint?.portId))
+    ?? null
+}
+
+function routeError(code, detail = null) {
+  return { code, detail }
+}
+
+function endpointMatches(connectionEndpoint, endpoint) {
+  return connectionEndpoint?.instanceId === endpoint?.instanceId && String(connectionEndpoint?.portId) === String(endpoint?.portId)
+}
+
+export function validateConnection(draft, from, to, path, { ignoreConnectionId = null } = {}) {
+  const errors = []
+  const normalizedPath = Array.isArray(path) ? path.map(Number) : []
+  const fromPort = endpointPort(draft, from, 'output')
+  const toPort = endpointPort(draft, to, 'input')
+
+  if (!fromPort) errors.push(routeError('invalid-source-port'))
+  if (!toPort) errors.push(routeError('invalid-target-port'))
+  if (from?.instanceId && from?.instanceId === to?.instanceId) errors.push(routeError('same-machine'))
+  if (fromPort && toPort && fromPort.medium !== toPort.medium) errors.push(routeError('incompatible-medium', `${fromPort.medium}:${toPort.medium}`))
+  if ((fromPort?.medium ?? toPort?.medium) !== 'belt') errors.push(routeError('unsupported-medium', fromPort?.medium ?? toPort?.medium))
+  if (fromPort && fromPort.role !== 'output' && fromPort.role !== 'bidirectional') errors.push(routeError('backward-source'))
+  if (toPort && toPort.role !== 'input' && toPort.role !== 'bidirectional') errors.push(routeError('backward-target'))
+
+  if (!normalizedPath.length) errors.push(routeError('missing-path'))
+  if (normalizedPath.some(cell => !validCell(cell))) errors.push(routeError('invalid-path-cell'))
+  if (new Set(normalizedPath).size !== normalizedPath.length) errors.push(routeError('path-repeats-cell'))
+
+  for (let index = 1; index < normalizedPath.length; index++) {
+    const previous = normalizedPath[index - 1]
+    const current = normalizedPath[index]
+    const rowDelta = Math.abs(Math.floor(previous / SIZE) - Math.floor(current / SIZE))
+    const columnDelta = Math.abs((previous % SIZE) - (current % SIZE))
+    if (rowDelta + columnDelta !== 1) {
+      errors.push(routeError('path-not-adjacent', { index: index - 1, nextIndex: index }))
+      break
+    }
+  }
+  if (fromPort && normalizedPath.length && !fromPort.outwardCells.includes(normalizedPath[0])) errors.push(routeError('source-facing'))
+  if (toPort && normalizedPath.length && !toPort.outwardCells.includes(normalizedPath.at(-1))) errors.push(routeError('target-facing'))
+
+  const machineCells = machineOccupiedCells(draft?.instances)
+  if (normalizedPath.some(cell => machineCells.has(cell))) errors.push(routeError('path-crosses-machine'))
+  const otherConnections = (draft?.connections ?? []).filter(connection => connection.id !== ignoreConnectionId)
+  const usedRouteCells = routeCells(otherConnections)
+  if (normalizedPath.some(cell => usedRouteCells.has(cell))) errors.push(routeError('path-overlaps-route'))
+  if (from && otherConnections.some(connection => endpointMatches(connection.from, from))) errors.push(routeError('source-in-use'))
+  if (to && otherConnections.some(connection => endpointMatches(connection.to, to))) errors.push(routeError('target-in-use'))
+
+  return { valid: errors.length === 0, errors, path: normalizedPath, fromPort, toPort }
+}
+
+export function connectionErrorCode(validation) {
+  return validation?.errors?.[0]?.code ?? null
+}
+
+export function addConnection(draft, from, to, path, { id = null } = {}) {
+  const validation = validateConnection(draft, from, to, path)
+  if (!validation.valid) return null
+  const usedIds = new Set((draft.connections ?? []).map(connection => connection.id))
+  let connectionId = id || 'route-1'
+  let index = 1
+  while (usedIds.has(connectionId)) connectionId = `route-${++index}`
+  return {
+    ...draft,
+    looseConveyorCells: (draft.looseConveyorCells ?? []).filter(cell => !validation.path.includes(Number(cell))),
+    connections: [...(draft.connections ?? []), {
+      id: connectionId,
+      from: { instanceId: from.instanceId, portId: String(from.portId) },
+      to: { instanceId: to.instanceId, portId: String(to.portId) },
+      path: validation.path,
+    }],
+  }
+}
+
+export function removeConnection(draft, connectionId) {
+  const removed = (draft.connections ?? []).find(connection => connection.id === connectionId)
+  if (!removed) return draft
+  const occupied = machineOccupiedCells(draft.instances)
+  return {
+    ...draft,
+    connections: draft.connections.filter(connection => connection.id !== connectionId),
+    looseConveyorCells: [...new Set([...(draft.looseConveyorCells ?? []), ...(removed.path ?? [])])].filter(cell => !occupied.has(cell)),
+  }
+}
+
+export function connectionAtCell(connections, cell) {
+  return (connections ?? []).find(connection => (connection.path ?? []).includes(Number(cell))) ?? null
+}
+
+export function connectionIdsInArea(connections, cells) {
+  const wanted = new Set(cells)
+  return (connections ?? []).filter(connection => (connection.path ?? []).some(cell => wanted.has(Number(cell)))).map(connection => connection.id)
+}
+
+export function routeDirectionAt(connections, cell) {
+  const connection = connectionAtCell(connections, cell)
+  if (!connection) return null
+  const index = connection.path.indexOf(Number(cell))
+  const previous = connection.path[index - 1]
+  const next = connection.path[index + 1]
+  const from = next === undefined ? previous : Number(cell)
+  const to = next === undefined ? Number(cell) : next
+  const vector = typeof from === 'number' && typeof to === 'number'
+    ? { x: (to % SIZE) - (from % SIZE), z: Math.floor(to / SIZE) - Math.floor(from / SIZE) }
+    : null
+  return { connectionId: connection.id, index, from, to, vector }
 }
 
 export function instanceById(instances, instanceId) {
@@ -127,20 +333,25 @@ function validInstance(instance) {
     footprintCells(instance.machineId, instance.anchor, instance.rotation).length > 0
 }
 
+function validRecipeForMachine(machineId, recipeId) {
+  if (recipeId === null || recipeId === undefined || recipeId === '') return null
+  return recipesForMachine(machinesById[machineId]).some(recipe => recipe.recipeId === recipeId) ? recipeId : null
+}
+
 function cleanConnections(connections, instances, occupied) {
-  const instanceIds = new Set(instances.map(instance => instance.id))
-  const usedRouteCells = new Set()
   return (connections ?? []).reduce((result, connection, index) => {
     if (!connection || typeof connection !== 'object') return result
     const from = connection.from
     const to = connection.to
     const path = Array.isArray(connection.path)
-      ? [...new Set(connection.path.filter(validCell).map(Number))]
+      ? connection.path.filter(validCell).map(Number)
       : []
-    if (!from?.instanceId || !to?.instanceId || !instanceIds.has(from.instanceId) || !instanceIds.has(to.instanceId) || !path.length) return result
-    if (path.some(cell => occupied.has(cell) || usedRouteCells.has(cell))) return result
-    const id = typeof connection.id === 'string' && connection.id ? connection.id : `route-${index + 1}`
-    path.forEach(cell => usedRouteCells.add(cell))
+    if (!from?.instanceId || !to?.instanceId || !path.length) return result
+    if (path.some(cell => occupied.has(cell))) return result
+    let id = typeof connection.id === 'string' && connection.id ? connection.id : `route-${index + 1}`
+    while (result.some(existing => existing.id === id)) id = `route-${index + result.length + 1}`
+    const validation = validateConnection({ instances, connections: result }, from, to, path)
+    if (!validation.valid) return result
     result.push({
       id,
       from: { instanceId: from.instanceId, portId: String(from.portId ?? '') },
@@ -163,7 +374,7 @@ export function sanitizeDraft(value) {
       machineId: Number(raw?.machineId),
       anchor: Number(raw?.anchor),
       rotation: normalizeRotation(raw?.rotation),
-      recipeId: raw?.recipeId ?? null,
+      recipeId: validRecipeForMachine(Number(raw?.machineId), raw?.recipeId),
       config: raw?.config && typeof raw.config === 'object' ? raw.config : {},
     }
     const cells = footprintCells(instance.machineId, instance.anchor, instance.rotation)
@@ -182,6 +393,12 @@ export function sanitizeDraft(value) {
   for (const id of resourceIds) {
     const limit = value.limits?.[id]
     if (Number.isSafeInteger(limit) && limit >= 0) draft.limits[id] = limit
+  }
+  if (value.materialLimits && typeof value.materialLimits === 'object') {
+    for (const [itemId, rawLimit] of Object.entries(value.materialLimits)) {
+      if (!itemId || (rawLimit !== null && (!Number.isFinite(Number(rawLimit)) || Number(rawLimit) < 0))) continue
+      draft.materialLimits[itemId] = rawLimit === null ? null : Number(rawLimit)
+    }
   }
   return draft
 }

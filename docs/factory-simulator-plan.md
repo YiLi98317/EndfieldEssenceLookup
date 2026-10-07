@@ -11,43 +11,49 @@ Date: October 7, 2026
 - `src/data/akedatabase-factory-recipes.json` contains 317 machine recipes across 18 production machines, plus 102 manual recipes, 67 hub recipes, 10 auxiliary-machine capability records, and 399 referenced items.
 - Refresh scripts remain `scripts/sync_akedatabase.py`, `scripts/sync_akedatabase_items.py`, and `scripts/sync_akedatabase_recipes.py`.
 
-### Simulator state and layout — complete for the current scope
+### Simulator state and layout — complete
 
-- V2 is the only save format: `factory-simulator-v2` stores machine instances, loose conveyor cells, connections, limits, recipe slots, and device configuration.
+- V2 is the only save format: `factory-simulator-v2` stores machine instances, loose conveyor cells, connections, legacy limits, per-material limits, recipe slots, and device configuration.
 - Machines use stable instance IDs, derived rotated footprints, collision checks, selection, movement, deletion, and 90-degree rotation.
 - AKEDatabase input/output port markers rotate with machines.
 - Conveyors are stored compactly: unconnected conveyors occupy cells; connected routes are represented as whole paths between endpoints.
 - Moving, rotating, or deleting a machine detaches affected routes instead of leaving stale active connections.
-- The UI now includes recipe browsing, machine-compatible recipe selection, and theoretical per-item rates. Active routes, production utilization, warehouse supply, and monitor results are not wired into the interface yet.
+- The UI now includes recipe browsing, machine-compatible recipe selection, theoretical per-item rates, warehouse pickup configuration, directional belt-route editing, per-material supply limits, steady-state throughput results, and a monitor/dashboard view. Time-based movement and item animation remain out of scope.
+
+### Warehouse source configuration — complete
+
+Clicking **仓库取货口** opens a searchable picker using AKEDB factory item references. The selected `outputItemId` and non-negative `outputRatePerMinute` are stored in the pickup instance configuration. This config describes a source; the analyzer injects its flow only through a validated route into a compatible input.
+
+The configured warehouse output port now replaces its `O` marker with the selected item's icon. The picker uses a fixed 24px icon box and consistent row sizing so item icons remain visually aligned despite different source-image padding. Connected warehouse sources are consumed by the steady-state analyzer; an unconnected source remains a configured source with no injected flow.
 
 ### Verification
 
-- `npm run test:factory` passes four V2 model tests covering save sanitization, occupancy, collisions, rotation, and loose conveyors.
+- `npm run test:factory` passes eighteen V2 model, recipe, and throughput tests covering save/reload sanitization, occupancy, collisions, rotation, loose conveyors, directional route validation, route recovery, machine compatibility, rate calculation, recipe search, manual/hub catalog coverage, material bottlenecks, shared supply budgets, route-length invariance, and conservation.
 - Focused ESLint, `npm run build`, and `git diff --check` pass.
 
 ### Next sequence
 
-1. Warehouse pickup item configuration.
-2. Directional route editing and connection validation.
-3. Steady-state production calculations.
-4. Monitor/dashboard.
+1. Extended directed transport network behavior.
+2. Dataset coverage and release verification.
 
-## Phase 2 assessment — complete for current scope
+## Phase 2 assessment — complete
 
-Phase 2 is implemented. The required AKEDatabase recipe and item snapshots are bundled, and the V2 machine instance uses its `recipeId` field for the active recipe choice. Dedicated save/reload behavior remains deferred as requested.
+Phase 2 is implemented. The required AKEDatabase recipe and item snapshots are bundled, V2 machine instances use their `recipeId` field for the active recipe choice, and draft serialization/reload now has explicit integrity coverage.
 
 ### Implemented
 
 - A recipe browse view using the 317 AKEDB machine recipes by default.
+- Separate machine, manual, and hub recipe browse categories using the bundled 317/102/67 AKEDatabase records.
 - Search by recipe name, input item, output item, and machine.
 - Machine filtering using the explicit AKEDB `machineId` to local `factory.json` `akedatabase.buildingId` mapping; do not match by translated display name at runtime.
 - A selected-machine recipe list showing inputs, outputs, byproducts, cycle duration, environment, and theoretical full-utilization rates.
-- Representing the selected `recipeId` on the active machine instance. Rates and compatibility remain derived; dedicated save/reload validation is deferred.
-- Keeping manual and hub recipes visible as separate browse categories, but not assignable to production-machine instances until their behavior is modeled.
+- Representing the selected `recipeId` on the active machine instance, validating it on reload, and showing explicit configured/no-recipe state.
+- Keeping manual and hub recipes visible as separate browse categories, with quantities shown but no invented cycle rates and no assignment to production-machine instances.
+- Showing the pinned AKEDatabase game version alongside the recipe browser.
 
 ### What should stay out of Phase 2
 
-Do not combine recipe selection with conveyor routing, warehouse supply, production utilization, or the monitor yet. Those systems depend on connection and flow rules that are not implemented. Phase 2 should prove that the catalog can be browsed, filtered, assigned, and displayed cleanly.
+Phase 2 intentionally excludes conveyor route editing, warehouse supply injection, production utilization, and the monitor. Those concerns belong to the Phase 3 transport and Phase 5 throughput milestones. Phase 2 is complete once the catalog can be browsed, filtered, assigned, and displayed cleanly.
 
 ### Phase 2 verification
 
@@ -100,13 +106,13 @@ Use positive finite durations and capacities, valid ID references, and explicit 
 
 AKEDatabase machine layouts, canonical items, item icons, machine recipes, and auxiliary capability records are normalized, bundled, fingerprinted, and refreshable through the three sync scripts. The current snapshots include enough verified data for the first production UI while preserving unmatched and unknown records explicitly.
 
-## Milestone 2 — V2 layout and occupancy — complete for current scope
+## Milestone 2 — V2 layout and occupancy — complete
 
-The simulator now uses V2 placed machine instances, derived rotated footprints, collision checks, rotated port markers, loose conveyor occupancy, compact connection records, and V2 sanitization. The layout UI supports placement, movement, rotation, selection, deletion, and local test coverage; dedicated save/reload validation is deferred.
+The simulator now uses V2 placed machine instances, derived rotated footprints, collision checks, rotated port markers, loose conveyor occupancy, compact connection records, and V2 sanitization. The layout UI supports placement, movement, rotation, selection, deletion, local persistence, and explicit serialize/deserialize round-trip validation. Invalid recipe references are removed during reload rather than silently remaining active.
 
-Directional route editing and active connection validation are intentionally still Phase 3 work. Connected-route records can be represented in the V2 state, but the UI does not create or solve them yet.
+Directional route editing and active connection validation are implemented as the first Phase 3 slice. Connected routes are ordered from output to input, validated against rotated world-space ports, and rendered with direction arrows. Production flow and utilization are still deferred.
 
-## Milestone 3 / Phase 2 — Materials and recipes — initial UI complete
+## Milestone 3 / Phase 2 — Materials and recipes — complete
 
 Tasks:
 
@@ -114,25 +120,24 @@ Tasks:
 - Let users select a compatible recipe for each placed production machine.
 - Show inputs, quantities, outputs/byproducts, cycle time, and full-utilization rates in the selected-machine panel.
 - Distinguish idle/no-recipe equipment from configured production machines.
-- Expand recipe coverage by complete production chains; report verified coverage by game version.
 
 For cycle duration `T` seconds and quantity `q`, theoretical rate is `q × 60 / T` units/minute. Each input and output has its own rate. A machine therefore does not have one universal “carrying rate”; its production requirements depend on the selected recipe.
 
-Done for the current scope: a configured multi-input recipe displays correct per-material rates, incompatible recipes cannot be assigned, and the selected recipe is reflected consistently in the active layout. Dedicated save/reload validation and broader chain analysis remain later work.
+Done for this milestone: a configured multi-input recipe displays correct per-material rates, incompatible recipes cannot be assigned, manual and hub recipes remain browseable but unassignable, idle/configured state is explicit, and the selected recipe is reflected consistently in the active layout. Broader chain analysis remains a later throughput task, not unfinished recipe-selection work.
 
-## Milestone 4 — Directed transport network
+## Milestone 4 / Phase 3 — Directed transport editing and validation — complete
 
-Tasks:
+Implemented for the current scope:
 
-- Derive directed connections from world-space ports, adjacency, facing, and compatible transport media. Merely touching a machine's body does not create a connection.
-- Give belts explicit inlet/outlet topology, including supported bends. Do not assume every adjacent belt connects.
-- Model bridges as separate channels so crossing routes do not merge. Add splitters, mergers, filters, and pipes only with verified behavior.
-- Configure physical source/sink instances. A sidebar budget alone does not inject material into an arbitrary belt or machine.
-- Highlight disconnected inputs, backward connections, incompatible media, and missing outputs. Recalculate connections after edits.
+- Start a route from an output port, append orthogonally adjacent belt cells in order, and finish at an input port.
+- Derive port cells and boundary-facing belt cells from rotated AKEDatabase port geometry; rotating or editing a machine detaches affected routes.
+- Validate endpoint roles, port existence, compatible media, unsupported pipe routes, machine crossings, repeated cells, non-adjacent bends, route overlap, port reuse, and source/target facing.
+- Convert loose conveyor cells into a compact ordered connection record when a route is completed, and recover route cells as loose conveyors when a route is removed.
+- Render route direction arrows and visibly distinguish connected versus disconnected ports. Invalid route attempts explain the first validation failure in the current language.
 
-Done when: the reference chain is connected correctly, reversing a belt breaks the expected route, rotating a machine moves its connection points, and invalid adjacency is explained visually.
+Focused model tests cover a valid warehouse-to-square-machine route, backward/non-adjacent/incompatible routes, route-cell recovery, and existing V2 behavior. The rectangular production machine and verified multi-input recipe use the same port and route validation path. This milestone is complete for the agreed single-route editing and validation scope; richer device topology is planned separately below.
 
-## Milestone 5 — Supply and throughput analysis
+## Milestone 5 — Supply and throughput analysis — supported belt slice complete
 
 Start with steady-state analysis of supported production networks. Time-based movement and item animation can follow once the numbers are trustworthy.
 
@@ -148,13 +153,47 @@ Tasks:
 - Report theoretical versus supply/transport-constrained production, utilization, supply used/remaining, and bottleneck explanations. Clearly label any assumed unlimited storage or power.
 - Detect cycles and unsupported device behavior and report them as unanalysed until handled. Later support recycling/plant loops using conservation constraints and explicit startup inventory requirements; do not recurse indefinitely or promise that a steady-state solution can start from empty buffers.
 
+### Implemented first slice
+
+- `src/pages/FactorySimulator/throughput.js` derives warehouse and production route materials from stable item and port IDs, then solves acyclic directed belt networks in units/minute.
+- Drafts now retain `materialLimits`; missing entries default to zero, numeric entries cap supply, and `null` is the explicit unlimited setting. Legacy ore/water/gas limits remain untouched for review.
+- A material budget is shared across all configured warehouse sources using deterministic connection-order allocation, so a second consumer cannot duplicate the same budget.
+- Machine results include theoretical and achievable cycle rates, utilization, per-item input/output balance, supply used/remaining, route flow, and bottleneck codes. Cycles, unsupported routes, and material mismatches are reported instead of being solved as if valid.
+- The current UI labels unlimited output storage, unmodeled power/travel time, and unlimited transport unless a route capacity is supplied. Serial route length does not increase capacity.
+- The monitor tab presents summary counts, material usage bars, machine utilization, route flow/path details, and review items without duplicating calculation logic.
+
+The broader Milestone 5 tasks remain follow-on work where they require richer transport topology, mixed belts, split/merge allocation, explicit storage sinks, or verified device capacities.
+
 Illustrative math, **not Endfield constants**: a recipe using 2 A + 1 B to produce 1 C every 4 seconds has a ceiling of 15 C/min and demands 30 A/min + 15 B/min. With only 18 A/min available, output is at most 9 C/min before other constraints. A hypothetical belt carrying 12 total items/min may impose another limit depending on which streams share it.
 
 Done when: changing one material's budget changes the reference chain's achievable output correctly, adding another consumer cannot duplicate supply, serial belt length does not increase capacity, and bottlenecks identify the material/device/route involved. Conservation checks pass.
 
-## Later work
+## Milestone 6 / Phase 3 — Extended directed transport network
+
+This is follow-on transport work beyond the completed route-editing and connection-validation slice. It is not required to close Milestone 4 or to begin supported-network throughput analysis.
+
+Tasks:
+
+- Derive directed connections from world-space ports, adjacency, facing, and compatible transport media. Merely touching a machine's body does not create a connection.
+- Give belts explicit inlet/outlet topology, including supported bends. Do not assume every adjacent belt connects.
+- Model bridges as separate channels so crossing routes do not merge. Add splitters, mergers, filters, and pipes only with verified behavior.
+- Configure physical source/sink instances. A sidebar budget alone does not inject material into an arbitrary belt or machine.
+- Highlight disconnected inputs, backward connections, incompatible media, and missing outputs. Recalculate connections after edits.
+
+Done when: the reference chain is connected correctly, reversing a belt breaks the expected route, rotating a machine moves its connection points, and invalid adjacency is explained visually.
+
+## Milestone 7 — Dataset coverage and release verification
+
+This milestone owns the broader catalog-completeness work that is not required to finish the simulator's layout, recipe-selection, or initial transport slices.
+
+Tasks:
 
 - Complete materials, machine footprints/ports, recipes, and transport coverage for the chosen game release, with a visible verification status.
+- Expand recipe coverage by complete production chains and report verified coverage by game version.
+- Review unmatched records and generated diffs after each data refresh; preserve unknown values instead of guessing.
+
+## Later work
+
 - Power demand and coverage; mining placement constraints; storage behavior; regional restrictions; additional device modes.
 - Deterministic time-based simulation for startup delay, travel time, buffers, blockage, splitting fairness, and recycling loops. Keep animated item rendering separate from numerical state.
 - Larger/configurable land, blueprint import/export, undo/redo, and optional target-output planning.
@@ -168,4 +207,4 @@ Use meaningful checks for each milestone: geometry rotations and collisions; V2 
 
 ## Immediate next task
 
-Implement the next vertical slice using one warehouse pickup, directional conveyors, one square production machine, one rectangular production machine, and a verified multi-input recipe. Configure the warehouse pickup item first, then add directional route editing and connection validation.
+Begin the extended directed transport network work: model verified belt inlet/outlet topology and explicit device behavior before adding merges, splits, bridges, mixed belts, or pipes to throughput analysis.

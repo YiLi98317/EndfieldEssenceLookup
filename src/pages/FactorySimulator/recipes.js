@@ -1,7 +1,13 @@
 import recipeCatalog from '../../data/akedatabase-factory-recipes.json' with { type: 'json' }
 
 export const machineRecipes = recipeCatalog.machineRecipes ?? []
+export const manualRecipes = recipeCatalog.manualRecipes ?? []
+export const hubRecipes = recipeCatalog.hubRecipes ?? []
+export const recipesByKind = { machine: machineRecipes, manual: manualRecipes, hub: hubRecipes }
+export const recipeSource = recipeCatalog.source ?? {}
 export const recipeById = Object.fromEntries(machineRecipes.map(recipe => [recipe.recipeId, recipe]))
+export const factoryItems = recipeCatalog.items ?? []
+export const factoryItemById = Object.fromEntries(factoryItems.map(item => [item.itemId, item]))
 
 export function recipesForMachine(machine) {
   if (!machine) return []

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   machineRecipes,
+  manualRecipes,
+  hubRecipes,
   recipeById,
   recipeRate,
   recipeSearchText,
@@ -47,4 +49,11 @@ test('recipe search text includes machine and item names', () => {
   assert.match(text, /铁制零件生产/)
   assert.match(text, /配件机/)
   assert.match(text, /蓝铁块/)
+})
+
+test('keeps manual and hub recipes browseable without treating them as machine recipes', () => {
+  assert.equal(manualRecipes.length, 102)
+  assert.equal(hubRecipes.length, 67)
+  assert.ok(manualRecipes.every(recipe => recipe.kind === 'manual'))
+  assert.ok(hubRecipes.every(recipe => recipe.kind === 'hub'))
 })

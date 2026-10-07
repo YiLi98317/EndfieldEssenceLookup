@@ -11,6 +11,7 @@
     "dev": "vite",
     "dev:desktop": "concurrently -k -n WEB,DESKTOP \"npm:dev\" \"wait-on http://localhost:5173 && electron .\"",
     "build": "vite build",
+    "test:factory": "node --test tests/factory-simulator-*.test.mjs",
     "lint": "eslint .",
     "dist": "npm run build && electron-builder --publish never"
   },

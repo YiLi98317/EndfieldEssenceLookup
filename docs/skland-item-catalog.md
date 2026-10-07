@@ -20,6 +20,53 @@ contains all 283 visible cards with their names, descriptions, and image URLs.
 Detail URLs and `gameEntryId` values are included for the pages inspected so
 far; unresolved records are left with `url: null` rather than guessed IDs.
 
+## AKEDatabase canonical item snapshot
+
+AKEDatabase exposes an `ItemTable.json` with 2,847 records, localized names in
+`I18nTextTable_CN.json`, and item icons under its published
+`itemiconbig` asset directory. The checked-in canonical join is
+[`src/data/akedatabase-item-catalog.json`](../src/data/akedatabase-item-catalog.json).
+It contains 356 non-blueprint/non-formula AKEDatabase records covering 280 of
+the 283 SKLand names, plus explicit unmatched metadata for the remaining
+three names. The source game version, hotfix, table URLs, retrieval timestamp,
+and SHA-256 fingerprints are recorded in the file.
+
+Images are bundled under `public/images/items/` and the canonical records use
+those local paths at runtime. Filled-container variants remain separate
+AKEDatabase item IDs even when they share an icon; the importer does not merge
+them by display name.
+
+Refresh the snapshot and images with:
+
+```sh
+python3 scripts/sync_akedatabase_items.py
+```
+
+Use `--game-version <version> --hotfix <hotfix>` to pin a specific published
+release, or `--no-images` when only reviewing the normalized JSON.
+
+## AKEDatabase factory recipes and machine I/O
+
+The factory recipe snapshot is
+[`src/data/akedatabase-factory-recipes.json`](../src/data/akedatabase-factory-recipes.json).
+It is downloaded from AKEDatabase's versioned TableCfg data and currently
+contains 317 machine recipes across 18 production machines. Each machine
+recipe preserves its AKEDatabase recipe ID, machine ID, recipe group, exact
+input/output item IDs and quantities, gas environment, progress rounds, and
+cycle duration. The `machines` section summarizes every item that can enter or
+leave each production machine.
+
+The same file also keeps 10 non-recipe machine capabilities separate: miners,
+gas mining, fluid pumps, fluid consumers, vaporizers, and the power station.
+Manual crafting and hub/building-construction recipes are stored separately so
+they are not mistaken for machine production recipes.
+
+Refresh this dataset and any newly referenced item icons with:
+
+```sh
+python3 scripts/sync_akedatabase_recipes.py
+```
+
 Its detail page shows the item category, storage/use information, and
 industrial-processing relationships. The processing tables identify the
 machine, input quantities, and output quantities. They are the right source

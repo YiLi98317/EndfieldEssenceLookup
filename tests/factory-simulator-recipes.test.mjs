@@ -4,12 +4,13 @@ import {
   machineRecipes,
   manualRecipes,
   hubRecipes,
+  itemIdForRecipePort,
   recipeById,
   recipeRate,
   recipeSearchText,
   recipeWithRates,
   recipesForMachine,
-} from '../src/pages/FactorySimulator/recipes.js'
+} from '../src/pages/FactorySimulator/domain/recipes.js'
 
 test('groups AKEDB recipes by the local machine mapping', () => {
   const recipes = recipesForMachine({ id: 171, akedatabase: { buildingId: 'component_mc_1' } })
@@ -26,6 +27,16 @@ test('calculates per-minute recipe rates from cycle duration', () => {
   assert.equal(detailed.cycleSeconds, 12)
   assert.equal(detailed.inputs[0].ratePerMinute, 5)
   assert.equal(detailed.outputs[0].ratePerMinute, 5)
+})
+
+test('keeps input lookup connection-safe and resolves all belt outputs for a single-output recipe', () => {
+  const singleInputRecipe = { recipeId: 'shaper_iron_bottle_1' }
+  const multiPortMachine = { recipeId: 'component_iron_cmpt_1' }
+
+  assert.equal(itemIdForRecipePort(singleInputRecipe, { role: 'input', index: 0 }), 'item_iron_nugget')
+  assert.equal(itemIdForRecipePort(singleInputRecipe, { role: 'input', index: 1 }), null)
+  assert.equal(itemIdForRecipePort(multiPortMachine, { role: 'output', index: 1 }), 'item_iron_cmpt')
+  assert.equal(itemIdForRecipePort(multiPortMachine, { role: 'output', index: 2 }), 'item_iron_cmpt')
 })
 
 test('preserves separate rates for multi-input and multi-output recipes', () => {

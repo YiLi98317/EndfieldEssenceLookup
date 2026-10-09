@@ -155,14 +155,15 @@ Tasks:
 
 ### Implemented first slice
 
-- `src/pages/FactorySimulator/throughput.js` derives warehouse and production route materials from stable item and port IDs, then solves acyclic directed belt networks in units/minute.
+- `src/pages/FactorySimulator/domain/throughput.js` derives warehouse and production route materials from stable item and port IDs, then solves acyclic directed belt networks in units/minute.
 - Drafts now retain `materialLimits`; missing entries default to zero, numeric entries cap supply, and `null` is the explicit unlimited setting. Legacy ore/water/gas limits remain untouched for review.
 - A material budget is shared across all configured warehouse sources using deterministic connection-order allocation, so a second consumer cannot duplicate the same budget.
 - Machine results include theoretical and achievable cycle rates, utilization, per-item input/output balance, supply used/remaining, route flow, and bottleneck codes. Cycles, unsupported routes, and material mismatches are reported instead of being solved as if valid.
-- The current UI labels unlimited output storage, unmodeled power/travel time, and unlimited transport unless a route capacity is supplied. Serial route length does not increase capacity.
+- Recipe inputs bind by item to any connected compatible belt port; an unconnected or incorrectly supplied input route remains incomplete instead of inheriting a recipe item implicitly. Single-output recipes may use any connected belt output port, and multiple valid output ports split the produced flow evenly. Verified warehouse storage inlets are treated as terminal sinks.
+- Production requires at least one valid connected output route. The current UI labels unmodeled power/travel time and unlimited transport unless a route capacity is supplied. Serial route length does not increase capacity.
 - The monitor tab presents summary counts, material usage bars, machine utilization, route flow/path details, and review items without duplicating calculation logic.
 
-The broader Milestone 5 tasks remain follow-on work where they require richer transport topology, mixed belts, split/merge allocation, explicit storage sinks, or verified device capacities.
+The broader Milestone 5 tasks remain follow-on work where they require richer transport topology, mixed belts, split/merge allocation, additional explicit storage sinks, or verified device capacities.
 
 Illustrative math, **not Endfield constants**: a recipe using 2 A + 1 B to produce 1 C every 4 seconds has a ceiling of 15 C/min and demands 30 A/min + 15 B/min. With only 18 A/min available, output is at most 9 C/min before other constraints. A hypothetical belt carrying 12 total items/min may impose another limit depending on which streams share it.
 
@@ -201,7 +202,7 @@ Tasks:
 
 ## Suggested implementation boundaries
 
-Keep `model.js` as a small facade or split it into focused modules for geometry, layout actions, save validation, and state updates. Add separate modules for network derivation and production analysis. Keep catalog, materials, and recipes in `src/data/`; add an offline importer under `scripts/`. Extract grid rendering and selection/recipe panels from `index.jsx` as their responsibilities grow. Continue English/Chinese translations and existing base-URL handling for deployed assets.
+Pure simulator logic lives in `src/pages/FactorySimulator/domain/` (`model.js`, `recipes.js`, `throughput.js`, `portItems.js`); keep it free of React. UI state lives in a Zustand store under `store/`, split into draft, selection, route, catalog, and status slices, with persistence attached separately so the V2 save format stays unchanged. Components under `components/` read only the slices they need and call named store actions. Keep catalog, materials, and recipes in `src/data/`; add an offline importer under `scripts/`. Continue English/Chinese translations and existing base-URL handling for deployed assets.
 
 Use meaningful checks for each milestone: geometry rotations and collisions; V2 save integrity; data referential integrity; directed connectivity; material conservation; supply sharing; and a reference production chain. Perform browser checks of placement and visual markers, then run the existing lint/build scripts for implementation changes.
 

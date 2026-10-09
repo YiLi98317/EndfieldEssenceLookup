@@ -12,6 +12,7 @@ import {
 
 const EPSILON = 1e-8
 const MAX_ITERATIONS = 100
+const TERMINAL_SINK_MACHINE_IDS = new Set([168, 169])
 
 function finiteNonNegative(value) {
   const number = Number(value)
@@ -32,11 +33,64 @@ function recipeForInstance(instance) {
   return recipe && recipesForMachine(machine).some(candidate => candidate.recipeId === recipe.recipeId) ? recipe : null
 }
 
-function recipePort(instance, role, index) {
+function isTerminalSink(instance) {
+  return TERMINAL_SINK_MACHINE_IDS.has(Number(instance?.machineId))
+}
+
+function recipePortCandidates(instance, role, index, recipe) {
   const ports = worldPortsForInstance(instance)
     .filter(port => port.role === role && port.medium === 'belt')
     .sort((left, right) => Number(left.index) - Number(right.index))
-  return ports.find(port => Number(port.index) === Number(index)) ?? ports[index] ?? null
+  if (role === 'input') return ports
+  if (role === 'output' && recipe?.outputs?.length === 1) return ports
+  const port = ports.find(candidate => Number(candidate.index) === Number(index)) ?? null
+  return port ? [port] : []
+}
+
+function inputBindings(instance, recipe, inputRoute) {
+  const ports = recipePortCandidates(instance, 'input')
+  const candidates = ports.map(port => ({
+    port,
+    route: inputRoute.get(instanceKey(instance.id, port.id)) ?? null,
+  }))
+  const usedRoutes = new Set()
+  const bindings = (recipe?.inputs ?? []).map(item => ({ item, port: null, route: null }))
+
+  // Match connected routes by item first, so multi-input recipes can use any
+  // physical inlet without accidentally assigning one material to another
+  // recipe slot.
+  for (const binding of bindings) {
+    const match = candidates.find(candidate =>
+      candidate.route && !usedRoutes.has(candidate.route.connection.id) && candidate.route.sourceItem === binding.item.itemId,
+    )
+    if (match) {
+      binding.port = match.port
+      binding.route = match.route
+      usedRoutes.add(match.route.connection.id)
+    }
+  }
+
+  // Keep an unmatched connected route attached for diagnostics. It will be
+  // reported as a material mismatch instead of being silently ignored.
+  for (const binding of bindings) {
+    if (binding.route) continue
+    const fallback = candidates.find(candidate => candidate.route && !usedRoutes.has(candidate.route.connection.id))
+    if (fallback) {
+      binding.port = fallback.port
+      binding.route = fallback.route
+      usedRoutes.add(fallback.route.connection.id)
+    } else {
+      binding.port = ports[0] ?? null
+    }
+  }
+
+  return bindings
+}
+
+function outputBinding(instance, index, recipe, outputRoutes) {
+  const candidates = recipePortCandidates(instance, 'output', index, recipe)
+  const consumers = candidates.flatMap(port => outputRoutes.get(instanceKey(instance.id, port.id)) ?? [])
+  return { ports: candidates, consumers }
 }
 
 function itemDetails(itemId) {
@@ -79,13 +133,18 @@ function routeItemInfo(draft, connection) {
   const sourceRecipe = recipeForInstance(source)
   const targetRecipe = recipeForInstance(target)
   const sourceIndex = Number(fromPort?.index)
-  const targetIndex = Number(toPort?.index)
+  const sourceOutputs = sourceRecipe?.outputs ?? []
   const sourceItem = Number(source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID
     ? source?.config?.outputItemId || null
-    : sourceRecipe?.outputs?.[sourceIndex]?.itemId ?? (sourceRecipe?.outputs?.length === 1 ? sourceRecipe.outputs[0].itemId : null)
-  const targetItem = targetRecipe?.inputs?.[targetIndex]?.itemId ?? (targetRecipe?.inputs?.length === 1 ? targetRecipe.inputs[0].itemId : null)
-  const sourceQuantity = sourceRecipe?.outputs?.[sourceIndex]?.quantity ?? (sourceRecipe?.outputs?.length === 1 ? sourceRecipe.outputs[0].quantity : 0)
-  const targetQuantity = targetRecipe?.inputs?.[targetIndex]?.quantity ?? (targetRecipe?.inputs?.length === 1 ? targetRecipe.inputs[0].quantity : 0)
+    : sourceOutputs.length === 1 ? sourceOutputs[0].itemId : sourceOutputs[sourceIndex]?.itemId ?? null
+  const targetInput = targetRecipe?.inputs?.find(item => item.itemId === sourceItem) ?? null
+  const targetItem = isTerminalSink(target)
+    ? sourceItem
+    : targetInput?.itemId ?? null
+  const sourceQuantity = sourceOutputs.length === 1 ? sourceOutputs[0].quantity : sourceOutputs[sourceIndex]?.quantity ?? 0
+  const targetQuantity = isTerminalSink(target)
+    ? 1
+    : targetInput?.quantity ?? 0
   return {
     connection,
     source,
@@ -94,6 +153,7 @@ function routeItemInfo(draft, connection) {
     toPort,
     sourceRecipe,
     targetRecipe,
+    isTerminalSink: isTerminalSink(target),
     sourceItem,
     targetItem,
     sourceQuantity: finiteNonNegative(sourceQuantity),
@@ -134,6 +194,7 @@ function addBottleneck(list, bottleneck) {
 }
 
 function targetDemand(route, rates) {
+  if (route.isTerminalSink) return Infinity
   if (!route.targetRecipe || !route.targetItem || route.targetQuantity <= 0) return 0
   const targetRate = rates.get(route.target.id) ?? 0
   return targetRate * route.targetQuantity
@@ -167,12 +228,32 @@ function allocateSourceRoutes(routes, draft, rates) {
   return allocations
 }
 
-function routeFlow(route, rates, sourceAllocations) {
+function allocateOutputRoutes(routes, rates) {
+  const allocations = new Map()
+  const bySourceItem = new Map()
+  routes
+    .filter(route => Number(route.source?.machineId) !== WAREHOUSE_PICKUP_MACHINE_ID && route.sourceItem && route.sourceItem === route.targetItem)
+    .forEach(route => {
+      const key = `${route.source?.id}:${route.sourceItem}`
+      if (!bySourceItem.has(key)) bySourceItem.set(key, [])
+      bySourceItem.get(key).push(route)
+    })
+
+  for (const outputRoutes of bySourceItem.values()) {
+    const produced = (rates.get(outputRoutes[0].source.id) ?? 0) * outputRoutes[0].sourceQuantity
+    const share = outputRoutes.length > 0 ? produced / outputRoutes.length : 0
+    for (const route of outputRoutes) {
+      allocations.set(route.connection.id, Math.min(share, targetDemand(route, rates), route.routeCapacityPerMinute))
+    }
+  }
+  return allocations
+}
+
+function routeFlow(route, rates, sourceAllocations, outputAllocations) {
   if (!route.sourceItem || (route.targetItem && route.sourceItem !== route.targetItem)) return 0
   const demand = targetDemand(route, rates)
   if (Number(route.source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID) return Math.min(sourceAllocations.get(route.connection.id) ?? 0, demand)
-  const produced = (rates.get(route.source?.id) ?? 0) * route.sourceQuantity
-  return Math.min(produced, demand, route.routeCapacityPerMinute)
+  return outputAllocations.get(route.connection.id) ?? 0
 }
 
 function cycleRate(recipe) {
@@ -195,7 +276,6 @@ function collectMaterialIds(instances, routes) {
 }
 
 export function analyzeThroughput(draft, {
-  assumeUnlimitedOutputStorage = true,
   maxIterations = MAX_ITERATIONS,
 } = {}) {
   const instances = draft?.instances ?? []
@@ -236,36 +316,33 @@ export function analyzeThroughput(draft, {
   if (!cycleNodes.length) {
     for (; iterations < maxIterations; iterations++) {
       sourceAllocations = allocateSourceRoutes(routes, draft, rates)
+      const outputAllocations = allocateOutputRoutes(routes, rates)
       const nextRates = new Map(rates)
       for (const { instance, recipe } of production) {
         let achievable = cycleRate(recipe)
         const bottleneckCandidates = []
+        const bindings = inputBindings(instance, recipe, inputRoute)
         for (let index = 0; index < (recipe.inputs ?? []).length; index++) {
           const expected = recipe.inputs[index]
-          const port = recipePort(instance, 'input', index)
-          const route = port ? inputRoute.get(instanceKey(instance.id, port.id)) : null
-          const flow = route ? routeFlow(route, rates, sourceAllocations) : 0
+          const { route } = bindings[index]
+          const flow = route ? routeFlow(route, rates, sourceAllocations, outputAllocations) : 0
           const candidate = expected.quantity > 0 ? flow / expected.quantity : achievable
           if (candidate < achievable - EPSILON) bottleneckCandidates.push(candidate)
           achievable = Math.min(achievable, candidate)
         }
         for (let index = 0; index < (recipe.outputs ?? []).length; index++) {
           const output = recipe.outputs[index]
-          const port = recipePort(instance, 'output', index)
-          const consumers = port ? outputRoutes.get(instanceKey(instance.id, port.id)) ?? [] : []
-          if (!consumers.length) {
-            if (!assumeUnlimitedOutputStorage) {
-              bottleneckCandidates.push(0)
-              achievable = 0
-            }
+          const { consumers } = outputBinding(instance, index, recipe, outputRoutes)
+          const validConsumers = consumers.filter(route => route.sourceItem === output.itemId && route.targetItem === output.itemId)
+          if (!validConsumers.length) {
+            bottleneckCandidates.push(0)
+            achievable = 0
             continue
           }
-          for (const route of consumers) {
-            const destinationDemand = targetDemand(route, rates)
-            const routeBound = output.quantity > 0 ? Math.min(destinationDemand, route.routeCapacityPerMinute) / output.quantity : achievable
-            if (routeBound < achievable - EPSILON) bottleneckCandidates.push(routeBound)
-            achievable = Math.min(achievable, routeBound)
-          }
+          const perRouteCapacity = Math.min(...validConsumers.map(route => Math.min(targetDemand(route, rates), route.routeCapacityPerMinute)))
+          const routeBound = output.quantity > 0 ? perRouteCapacity * validConsumers.length / output.quantity : 0
+          if (routeBound < achievable - EPSILON) bottleneckCandidates.push(routeBound)
+          achievable = Math.min(achievable, routeBound)
         }
         nextRates.set(instance.id, Math.max(0, achievable))
         // Keep the calculation deterministic even when a malformed recipe has
@@ -281,16 +358,17 @@ export function analyzeThroughput(draft, {
       if (!changed) break
     }
     sourceAllocations = allocateSourceRoutes(routes, draft, rates)
-    for (const route of routes) routeFlows.set(route.connection.id, routeFlow(route, rates, sourceAllocations))
+    const outputAllocations = allocateOutputRoutes(routes, rates)
+    for (const route of routes) routeFlows.set(route.connection.id, routeFlow(route, rates, sourceAllocations, outputAllocations))
   }
 
   const machines = production.map(({ instance, recipe }) => {
     const theoreticalRatePerMinute = cycleRate(recipe)
     const achievableRatePerMinute = cycleNodes.length ? 0 : rates.get(instance.id) ?? 0
     const bottlenecks = []
+    const bindings = inputBindings(instance, recipe, inputRoute)
     const inputs = (recipe.inputs ?? []).map((item, index) => {
-      const port = recipePort(instance, 'input', index)
-      const route = port ? inputRoute.get(instanceKey(instance.id, port.id)) : null
+      const { port, route } = bindings[index]
       const suppliedRatePerMinute = route ? routeFlows.get(route.connection.id) ?? 0 : 0
       const requiredRatePerMinute = achievableRatePerMinute * finiteNonNegative(item.quantity)
       if (!port) addBottleneck(bottlenecks, { code: 'unsupported-input-medium', itemId: item.itemId })
@@ -300,11 +378,10 @@ export function analyzeThroughput(draft, {
       return { ...itemDetails(item.itemId), quantity: item.quantity, requiredRatePerMinute, suppliedRatePerMinute, routeId: route?.connection.id ?? null }
     })
     const outputs = (recipe.outputs ?? []).map((item, index) => {
-      const port = recipePort(instance, 'output', index)
-      const consumers = port ? outputRoutes.get(instanceKey(instance.id, port.id)) ?? [] : []
+      const { consumers } = outputBinding(instance, index, recipe, outputRoutes)
       const routeOutputRate = consumers.reduce((sum, route) => sum + (routeFlows.get(route.connection.id) ?? 0), 0)
       const producedRatePerMinute = achievableRatePerMinute * finiteNonNegative(item.quantity)
-      if (!consumers.length && !assumeUnlimitedOutputStorage) addBottleneck(bottlenecks, { code: 'blocked-output', itemId: item.itemId })
+      if (!consumers.some(route => route.sourceItem === item.itemId && route.targetItem === item.itemId)) addBottleneck(bottlenecks, { code: 'blocked-output', itemId: item.itemId })
       if (consumers.some(route => route.sourceItem !== item.itemId)) addBottleneck(bottlenecks, { code: 'material-mismatch', itemId: item.itemId })
       return { ...itemDetails(item.itemId), quantity: item.quantity, producedRatePerMinute, deliveredRatePerMinute: routeOutputRate, routeIds: consumers.map(route => route.connection.id), storedRatePerMinute: Math.max(0, producedRatePerMinute - routeOutputRate) }
     })
@@ -365,7 +442,7 @@ export function analyzeThroughput(draft, {
     analyzed: cycleNodes.length === 0,
     units: 'per-minute',
     assumptions: {
-      outputStorage: assumeUnlimitedOutputStorage ? 'unlimited' : 'required-route',
+      outputStorage: 'required-route',
       power: 'not-modeled',
       transport: 'unlimited-unless-route-capacity-is-set',
       sourceAllocation: 'connection-order-first-come',

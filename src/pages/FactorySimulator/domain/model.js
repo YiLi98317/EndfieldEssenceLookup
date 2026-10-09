@@ -1,4 +1,4 @@
-import catalog from '../../data/factory.json' with { type: 'json' }
+import catalog from '../../../data/factory.json' with { type: 'json' }
 import { recipesForMachine } from './recipes.js'
 
 export const SIZE = 20

@@ -1,4 +1,4 @@
-import recipeCatalog from '../../data/akedatabase-factory-recipes.json' with { type: 'json' }
+import recipeCatalog from '../../../data/akedatabase-factory-recipes.json' with { type: 'json' }
 
 export const machineRecipes = recipeCatalog.machineRecipes ?? []
 export const manualRecipes = recipeCatalog.manualRecipes ?? []
@@ -16,6 +16,14 @@ export function recipesForMachine(machine) {
   return machineRecipes.filter(recipe =>
     String(recipe.localMachineId ?? '') === localMachineId || String(recipe.machineId ?? '') === akedatabaseMachineId,
   )
+}
+
+export function itemIdForRecipePort(instance, port) {
+  const recipe = recipeById[instance?.recipeId]
+  const items = port?.role === 'input' ? recipe?.inputs : recipe?.outputs
+  if (!items?.length) return null
+  if (port?.role === 'output' && items.length === 1) return items[0].itemId
+  return items[Number(port?.index)]?.itemId ?? null
 }
 
 export function recipeRate(quantity, durationMs) {

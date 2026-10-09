@@ -18,7 +18,7 @@ import {
   sanitizeDraft,
   validateConnection,
   worldPortsForInstance,
-} from '../src/pages/FactorySimulator/model.js'
+} from '../src/pages/FactorySimulator/domain/model.js'
 
 test('sanitizes the V2 draft and preserves valid machine and conveyor state', () => {
   const draft = sanitizeDraft({

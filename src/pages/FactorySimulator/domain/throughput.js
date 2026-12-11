@@ -1,6 +1,9 @@
 import {
   WAREHOUSE_PICKUP_MACHINE_ID,
   machinesById,
+  transportBehavior,
+  transportInputPortIds,
+  transportOutputPortIds,
   worldPortsForInstance,
 } from './model.js'
 import {
@@ -12,6 +15,7 @@ import {
 
 const EPSILON = 1e-8
 const MAX_ITERATIONS = 100
+const MAX_TRANSPORT_PASSES = 50
 const TERMINAL_SINK_MACHINE_IDS = new Set([168, 169])
 
 function finiteNonNegative(value) {
@@ -21,6 +25,26 @@ function finiteNonNegative(value) {
 
 function instanceKey(instanceId, portId) {
   return `${instanceId}:${portId}`
+}
+
+function sum(values) {
+  return values.reduce((total, value) => total + value, 0)
+}
+
+// Share `total` equally, giving any amount a capped recipient cannot take to
+// the others. Splitters and mergers alternate between their belts, so a
+// blocked belt is skipped rather than holding back the rest.
+function waterFill(total, caps) {
+  const allocations = caps.map(() => 0)
+  const order = caps.map((cap, index) => ({ cap: Math.max(0, cap), index })).sort((left, right) => left.cap - right.cap)
+  let remaining = Math.max(0, total)
+  order.forEach(({ cap, index }, position) => {
+    const share = remaining / (order.length - position)
+    const allocated = Math.min(cap, share)
+    allocations[index] = allocated
+    remaining -= allocated
+  })
+  return allocations
 }
 
 function portFor(instance, portId) {
@@ -125,26 +149,31 @@ function materialLimitForDisplay(draft, itemId) {
   return draft.materialLimits[itemId]
 }
 
-function routeItemInfo(draft, connection) {
+function isWarehouseSource(route) {
+  return Number(route.source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID
+}
+
+// Source-side route details. A route leaving a transport device carries
+// whatever enters it, so its item is resolved later by `resolveTransportItems`.
+function routeEndpoints(draft, connection) {
   const source = (draft.instances ?? []).find(instance => instance.id === connection.from?.instanceId)
   const target = (draft.instances ?? []).find(instance => instance.id === connection.to?.instanceId)
   const fromPort = source ? portFor(source, connection.from?.portId) : null
   const toPort = target ? portFor(target, connection.to?.portId) : null
   const sourceRecipe = recipeForInstance(source)
   const targetRecipe = recipeForInstance(target)
+  const sourceTransport = transportBehavior(source?.machineId)
+  const targetTransport = transportBehavior(target?.machineId)
   const sourceIndex = Number(fromPort?.index)
   const sourceOutputs = sourceRecipe?.outputs ?? []
-  const sourceItem = Number(source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID
-    ? source?.config?.outputItemId || null
-    : sourceOutputs.length === 1 ? sourceOutputs[0].itemId : sourceOutputs[sourceIndex]?.itemId ?? null
-  const targetInput = targetRecipe?.inputs?.find(item => item.itemId === sourceItem) ?? null
-  const targetItem = isTerminalSink(target)
-    ? sourceItem
-    : targetInput?.itemId ?? null
-  const sourceQuantity = sourceOutputs.length === 1 ? sourceOutputs[0].quantity : sourceOutputs[sourceIndex]?.quantity ?? 0
-  const targetQuantity = isTerminalSink(target)
+  const sourceItem = sourceTransport
+    ? null
+    : Number(source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID
+      ? source?.config?.outputItemId || null
+      : sourceOutputs.length === 1 ? sourceOutputs[0].itemId : sourceOutputs[sourceIndex]?.itemId ?? null
+  const sourceQuantity = sourceTransport
     ? 1
-    : targetInput?.quantity ?? 0
+    : sourceOutputs.length === 1 ? sourceOutputs[0].quantity : sourceOutputs[sourceIndex]?.quantity ?? 0
   return {
     connection,
     source,
@@ -153,15 +182,86 @@ function routeItemInfo(draft, connection) {
     toPort,
     sourceRecipe,
     targetRecipe,
+    sourceTransport,
+    targetTransport,
     isTerminalSink: isTerminalSink(target),
     sourceItem,
-    targetItem,
     sourceQuantity: finiteNonNegative(sourceQuantity),
-    targetQuantity: finiteNonNegative(targetQuantity),
+    targetItem: null,
+    targetQuantity: 0,
     routeCapacityPerMinute: Number.isFinite(Number(connection.capacityPerMinute))
       ? finiteNonNegative(connection.capacityPerMinute)
       : Infinity,
   }
+}
+
+function assignTarget(route) {
+  if (route.isTerminalSink || route.targetTransport) {
+    route.targetItem = route.sourceItem
+    route.targetQuantity = 1
+    return
+  }
+  const targetInput = route.targetRecipe?.inputs?.find(item => item.itemId === route.sourceItem) ?? null
+  route.targetItem = targetInput?.itemId ?? null
+  route.targetQuantity = finiteNonNegative(targetInput?.quantity ?? 0)
+}
+
+// Ports of one transport device that exchange items: every port for a
+// splitter or merger, one straight channel per direction for a bridge.
+function transportGroups(instance) {
+  const groups = []
+  const seen = new Set()
+  for (const port of worldPortsForInstance(instance).filter(candidate => candidate.role === 'input')) {
+    if (seen.has(port.id)) continue
+    const outputPortIds = transportOutputPortIds(instance.machineId, port.id)
+    const inputPortIds = outputPortIds.length ? transportInputPortIds(instance.machineId, outputPortIds[0]) : [port.id]
+    inputPortIds.forEach(id => seen.add(id))
+    groups.push({ inputPortIds, outputPortIds })
+  }
+  return groups
+}
+
+function groupRoutes(instance, group, inputRoutesByPort, outputRoutesByPort) {
+  return {
+    inputs: group.inputPortIds.flatMap(portId => inputRoutesByPort.get(instanceKey(instance.id, portId)) ?? []),
+    outputs: group.outputPortIds.flatMap(portId => outputRoutesByPort.get(instanceKey(instance.id, portId)) ?? []),
+  }
+}
+
+// Belts in this slice carry one material. A transport output inherits the
+// single item entering its group; differing items leave it unresolved.
+function resolveTransportItems(routes, context) {
+  const memo = new Map()
+  const visiting = new Set()
+  const mixed = new Map()
+
+  function itemFor(route) {
+    if (!route.sourceTransport) return route.sourceItem
+    const id = route.connection.id
+    if (memo.has(id)) return memo.get(id)
+    if (visiting.has(id)) return null
+    visiting.add(id)
+    const source = route.source
+    const inputs = transportInputPortIds(source.machineId, route.fromPort?.id)
+      .flatMap(portId => context.inputRoutesByPort.get(instanceKey(source.id, portId)) ?? [])
+    const items = inputs.map(itemFor)
+    const known = new Set(items.filter(Boolean))
+    let item = null
+    if (known.size > 1) {
+      if (!mixed.has(source.id)) mixed.set(source.id, new Set())
+      known.forEach(itemId => mixed.get(source.id).add(itemId))
+    } else if (known.size === 1 && items.every(Boolean)) {
+      item = [...known][0]
+    }
+    visiting.delete(id)
+    memo.set(id, item)
+    return item
+  }
+
+  for (const route of routes) {
+    if (route.sourceTransport) route.sourceItem = itemFor(route)
+  }
+  return mixed
 }
 
 function detectCycles(instances, routes) {
@@ -206,54 +306,107 @@ function sourceRate(route) {
     : 0
 }
 
-function allocateSourceRoutes(routes, draft, rates) {
-  const allocations = new Map()
-  const byMaterial = new Map()
-  routes.filter(route => Number(route.source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID && route.sourceItem)
-    .forEach(route => {
-      if (!byMaterial.has(route.sourceItem)) byMaterial.set(route.sourceItem, [])
-      byMaterial.get(route.sourceItem).push(route)
-    })
+// One forward/backward pass over the route graph for fixed machine rates.
+// `caps` holds per-route limits found by earlier passes where a transport
+// device could not pass on everything it was offered.
+function flowPass(context, draft, rates, caps) {
+  const { routes, transportDevices, inputRoutesByPort, outputRoutesByPort } = context
+  const demands = new Map()
 
+  function demand(route) {
+    const id = route.connection.id
+    if (demands.has(id)) return demands.get(id)
+    demands.set(id, 0)
+    let value = 0
+    if (route.sourceItem && route.sourceItem === route.targetItem) {
+      if (route.targetTransport) {
+        const outputs = transportOutputPortIds(route.target.machineId, route.toPort?.id)
+          .flatMap(portId => outputRoutesByPort.get(instanceKey(route.target.id, portId)) ?? [])
+        value = sum(outputs.map(demand))
+      } else {
+        value = targetDemand(route, rates)
+      }
+    }
+    value = Math.min(value, route.routeCapacityPerMinute, caps.get(id) ?? Infinity)
+    demands.set(id, value)
+    return value
+  }
+  routes.forEach(demand)
+
+  const originFlows = new Map()
+  const byMaterial = new Map()
+  routes.filter(route => isWarehouseSource(route) && route.sourceItem).forEach(route => {
+    if (!byMaterial.has(route.sourceItem)) byMaterial.set(route.sourceItem, [])
+    byMaterial.get(route.sourceItem).push(route)
+  })
   for (const [itemId, materialRoutes] of byMaterial) {
     let remaining = materialLimit(draft, itemId)
     for (const route of materialRoutes) {
-      const demand = targetDemand(route, rates)
-      const available = Math.min(sourceRate(route), demand)
-      const allocated = Math.min(available, remaining)
-      allocations.set(route.connection.id, allocated)
+      const allocated = Math.min(sourceRate(route), demand(route), remaining)
+      originFlows.set(route.connection.id, allocated)
       if (Number.isFinite(remaining)) remaining = Math.max(0, remaining - allocated)
     }
   }
-  return allocations
-}
-
-function allocateOutputRoutes(routes, rates) {
-  const allocations = new Map()
   const bySourceItem = new Map()
   routes
-    .filter(route => Number(route.source?.machineId) !== WAREHOUSE_PICKUP_MACHINE_ID && route.sourceItem && route.sourceItem === route.targetItem)
+    .filter(route => !isWarehouseSource(route) && !route.sourceTransport && route.sourceItem && route.sourceItem === route.targetItem)
     .forEach(route => {
       const key = `${route.source?.id}:${route.sourceItem}`
       if (!bySourceItem.has(key)) bySourceItem.set(key, [])
       bySourceItem.get(key).push(route)
     })
-
   for (const outputRoutes of bySourceItem.values()) {
     const produced = (rates.get(outputRoutes[0].source.id) ?? 0) * outputRoutes[0].sourceQuantity
-    const share = outputRoutes.length > 0 ? produced / outputRoutes.length : 0
-    for (const route of outputRoutes) {
-      allocations.set(route.connection.id, Math.min(share, targetDemand(route, rates), route.routeCapacityPerMinute))
+    const share = produced / outputRoutes.length
+    for (const route of outputRoutes) originFlows.set(route.connection.id, Math.min(share, demand(route)))
+  }
+
+  const flows = new Map()
+  const accepted = new Map()
+  const distributed = new Set()
+
+  function offered(route) {
+    if (!route.sourceTransport) return originFlows.get(route.connection.id) ?? 0
+    distribute(route.source)
+    return flows.get(route.connection.id) ?? 0
+  }
+
+  function distribute(instance) {
+    if (distributed.has(instance.id)) return
+    distributed.add(instance.id)
+    for (const group of transportGroups(instance)) {
+      const { inputs, outputs } = groupRoutes(instance, group, inputRoutesByPort, outputRoutesByPort)
+      const inputOffers = inputs.map(offered)
+      const outputFlows = waterFill(sum(inputOffers), outputs.map(demand))
+      outputs.forEach((route, index) => flows.set(route.connection.id, outputFlows[index]))
+      const inputFlows = waterFill(sum(outputFlows), inputOffers)
+      inputs.forEach((route, index) => accepted.set(route.connection.id, { flow: inputFlows[index], offered: inputOffers[index] }))
     }
   }
-  return allocations
+  transportDevices.forEach(distribute)
+
+  const reduced = new Map()
+  for (const route of routes) {
+    const id = route.connection.id
+    if (route.targetTransport) {
+      const result = accepted.get(id) ?? { flow: 0, offered: offered(route) }
+      flows.set(id, result.flow)
+      if (result.flow < result.offered - EPSILON) reduced.set(id, result.flow)
+    } else if (!flows.has(id)) {
+      flows.set(id, offered(route))
+    }
+  }
+  return { demands, flows, reduced }
 }
 
-function routeFlow(route, rates, sourceAllocations, outputAllocations) {
-  if (!route.sourceItem || (route.targetItem && route.sourceItem !== route.targetItem)) return 0
-  const demand = targetDemand(route, rates)
-  if (Number(route.source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID) return Math.min(sourceAllocations.get(route.connection.id) ?? 0, demand)
-  return outputAllocations.get(route.connection.id) ?? 0
+function solveFlows(context, draft, rates) {
+  const caps = new Map()
+  let result = flowPass(context, draft, rates, caps)
+  for (let pass = 1; pass < MAX_TRANSPORT_PASSES && result.reduced.size; pass++) {
+    for (const [id, value] of result.reduced) caps.set(id, Math.min(caps.get(id) ?? Infinity, value))
+    result = flowPass(context, draft, rates, caps)
+  }
+  return result
 }
 
 function cycleRate(recipe) {
@@ -282,7 +435,23 @@ export function analyzeThroughput(draft, {
   const production = instances
     .map(instance => ({ instance, recipe: recipeForInstance(instance) }))
     .filter(item => item.recipe)
-  const routes = (draft?.connections ?? []).map(connection => routeItemInfo(draft, connection))
+  const transportDevices = instances.filter(instance => transportBehavior(instance.machineId))
+  const routes = (draft?.connections ?? []).map(connection => routeEndpoints(draft, connection))
+  const inputRoute = new Map()
+  const inputRoutesByPort = new Map()
+  const outputRoutes = new Map()
+  for (const route of routes) {
+    const inputKey = instanceKey(route.target?.id, route.toPort?.id)
+    inputRoute.set(inputKey, route)
+    if (!inputRoutesByPort.has(inputKey)) inputRoutesByPort.set(inputKey, [])
+    inputRoutesByPort.get(inputKey).push(route)
+    const key = instanceKey(route.source?.id, route.fromPort?.id)
+    if (!outputRoutes.has(key)) outputRoutes.set(key, [])
+    outputRoutes.get(key).push(route)
+  }
+  const context = { routes, transportDevices, inputRoutesByPort, outputRoutesByPort: outputRoutes }
+  const mixedDevices = resolveTransportItems(routes, context)
+  routes.forEach(assignTarget)
   const cycleNodes = detectCycles(instances, routes)
   const issues = []
 
@@ -292,42 +461,40 @@ export function analyzeThroughput(draft, {
     }
   }
   for (const route of routes) {
+    if (route.sourceTransport && !route.sourceItem) continue
     if (!route.sourceItem || !route.targetItem) {
       issues.push({ code: 'unsupported-route-device', connectionId: route.connection.id, severity: 'warning' })
     } else if (route.sourceItem !== route.targetItem) {
       issues.push({ code: 'material-mismatch', connectionId: route.connection.id, itemId: route.targetItem, sourceItemId: route.sourceItem, severity: 'error' })
     }
   }
+  for (const instance of transportDevices) {
+    if (mixedDevices.has(instance.id)) {
+      issues.push({ code: 'mixed-belt-unsupported', instanceId: instance.id, itemIds: [...mixedDevices.get(instance.id)], severity: 'warning' })
+    }
+    for (const group of transportGroups(instance)) {
+      const { inputs, outputs } = groupRoutes(instance, group, inputRoutesByPort, outputRoutes)
+      if (outputs.length && !inputs.length) issues.push({ code: 'transport-missing-input', instanceId: instance.id, severity: 'warning' })
+      if (inputs.length && !outputs.length) issues.push({ code: 'blocked-transport-output', instanceId: instance.id, severity: 'warning' })
+    }
+  }
   if (cycleNodes.length) issues.push({ code: 'cycle', instanceIds: cycleNodes, severity: 'warning' })
 
   const rates = new Map(production.map(({ instance, recipe }) => [instance.id, cycleRate(recipe)]))
-  const inputRoute = new Map()
-  const outputRoutes = new Map()
-  for (const route of routes) {
-    inputRoute.set(instanceKey(route.target?.id, route.toPort?.id), route)
-    const key = instanceKey(route.source?.id, route.fromPort?.id)
-    if (!outputRoutes.has(key)) outputRoutes.set(key, [])
-    outputRoutes.get(key).push(route)
-  }
-
-  let sourceAllocations = new Map()
-  let routeFlows = new Map()
+  let solved = { demands: new Map(), flows: new Map() }
   let iterations = 0
   if (!cycleNodes.length) {
     for (; iterations < maxIterations; iterations++) {
-      sourceAllocations = allocateSourceRoutes(routes, draft, rates)
-      const outputAllocations = allocateOutputRoutes(routes, rates)
+      solved = solveFlows(context, draft, rates)
       const nextRates = new Map(rates)
       for (const { instance, recipe } of production) {
         let achievable = cycleRate(recipe)
-        const bottleneckCandidates = []
         const bindings = inputBindings(instance, recipe, inputRoute)
         for (let index = 0; index < (recipe.inputs ?? []).length; index++) {
           const expected = recipe.inputs[index]
           const { route } = bindings[index]
-          const flow = route ? routeFlow(route, rates, sourceAllocations, outputAllocations) : 0
+          const flow = route ? solved.flows.get(route.connection.id) ?? 0 : 0
           const candidate = expected.quantity > 0 ? flow / expected.quantity : achievable
-          if (candidate < achievable - EPSILON) bottleneckCandidates.push(candidate)
           achievable = Math.min(achievable, candidate)
         }
         for (let index = 0; index < (recipe.outputs ?? []).length; index++) {
@@ -335,20 +502,17 @@ export function analyzeThroughput(draft, {
           const { consumers } = outputBinding(instance, index, recipe, outputRoutes)
           const validConsumers = consumers.filter(route => route.sourceItem === output.itemId && route.targetItem === output.itemId)
           if (!validConsumers.length) {
-            bottleneckCandidates.push(0)
             achievable = 0
             continue
           }
-          const perRouteCapacity = Math.min(...validConsumers.map(route => Math.min(targetDemand(route, rates), route.routeCapacityPerMinute)))
+          const perRouteCapacity = Math.min(...validConsumers.map(route => solved.demands.get(route.connection.id) ?? 0))
           const routeBound = output.quantity > 0 ? perRouteCapacity * validConsumers.length / output.quantity : 0
-          if (routeBound < achievable - EPSILON) bottleneckCandidates.push(routeBound)
           achievable = Math.min(achievable, routeBound)
         }
         nextRates.set(instance.id, Math.max(0, achievable))
         // Keep the calculation deterministic even when a malformed recipe has
         // no usable cycle duration.
         if (!Number.isFinite(nextRates.get(instance.id))) nextRates.set(instance.id, 0)
-        void bottleneckCandidates
       }
       let changed = false
       for (const [id, next] of nextRates) {
@@ -357,10 +521,9 @@ export function analyzeThroughput(draft, {
       }
       if (!changed) break
     }
-    sourceAllocations = allocateSourceRoutes(routes, draft, rates)
-    const outputAllocations = allocateOutputRoutes(routes, rates)
-    for (const route of routes) routeFlows.set(route.connection.id, routeFlow(route, rates, sourceAllocations, outputAllocations))
+    solved = solveFlows(context, draft, rates)
   }
+  const routeFlows = solved.flows
 
   const machines = production.map(({ instance, recipe }) => {
     const theoreticalRatePerMinute = cycleRate(recipe)
@@ -379,7 +542,7 @@ export function analyzeThroughput(draft, {
     })
     const outputs = (recipe.outputs ?? []).map((item, index) => {
       const { consumers } = outputBinding(instance, index, recipe, outputRoutes)
-      const routeOutputRate = consumers.reduce((sum, route) => sum + (routeFlows.get(route.connection.id) ?? 0), 0)
+      const routeOutputRate = consumers.reduce((total, route) => total + (routeFlows.get(route.connection.id) ?? 0), 0)
       const producedRatePerMinute = achievableRatePerMinute * finiteNonNegative(item.quantity)
       if (!consumers.some(route => route.sourceItem === item.itemId && route.targetItem === item.itemId)) addBottleneck(bottlenecks, { code: 'blocked-output', itemId: item.itemId })
       if (consumers.some(route => route.sourceItem !== item.itemId)) addBottleneck(bottlenecks, { code: 'material-mismatch', itemId: item.itemId })
@@ -401,11 +564,36 @@ export function analyzeThroughput(draft, {
     }
   })
 
+  const transportResults = transportDevices.map(instance => {
+    const portFlows = role => routes
+      .filter(route => role === 'input' ? route.target?.id === instance.id : route.source?.id === instance.id)
+      .map(route => ({
+        portId: String(role === 'input' ? route.connection.to.portId : route.connection.from.portId),
+        routeId: route.connection.id,
+        itemId: route.sourceItem,
+        flowRatePerMinute: routeFlows.get(route.connection.id) ?? 0,
+      }))
+    const inputs = portFlows('input')
+    const outputs = portFlows('output')
+    const itemIds = [...new Set([...inputs, ...outputs].map(port => port.itemId).filter(Boolean))]
+    return {
+      instanceId: instance.id,
+      machineId: instance.machineId,
+      name: machinesById[instance.machineId]?.name ?? String(instance.machineId),
+      behavior: transportBehavior(instance.machineId),
+      itemIds,
+      mixed: mixedDevices.has(instance.id),
+      throughputPerMinute: sum(outputs.map(port => port.flowRatePerMinute)),
+      inputs,
+      outputs,
+    }
+  })
+
   const materialIds = collectMaterialIds(instances, routes)
   const materials = Object.fromEntries(materialIds.map(itemId => {
-    const sourceRoutes = routes.filter(route => route.sourceItem === itemId && Number(route.source?.machineId) === WAREHOUSE_PICKUP_MACHINE_ID)
-    const sourceCapacityPerMinute = sourceRoutes.reduce((sum, route) => sum + sourceRate(route), 0)
-    const supplyUsedPerMinute = sourceRoutes.reduce((sum, route) => sum + (sourceAllocations.get(route.connection.id) ?? 0), 0)
+    const sourceRoutes = routes.filter(route => route.sourceItem === itemId && isWarehouseSource(route))
+    const sourceCapacityPerMinute = sourceRoutes.reduce((total, route) => total + sourceRate(route), 0)
+    const supplyUsedPerMinute = sourceRoutes.reduce((total, route) => total + (routeFlows.get(route.connection.id) ?? 0), 0)
     const limit = materialLimitForDisplay(draft, itemId)
     return [itemId, {
       ...itemDetails(itemId),
@@ -437,6 +625,14 @@ export function analyzeThroughput(draft, {
       if (output.deliveredRatePerMinute > output.producedRatePerMinute + EPSILON) conservationViolations.push({ code: 'output-exceeds-production', instanceId: machine.instanceId, itemId: output.itemId })
     }
   }
+  for (const instance of transportDevices) {
+    for (const group of transportGroups(instance)) {
+      const { inputs, outputs } = groupRoutes(instance, group, inputRoutesByPort, outputRoutes)
+      const inflow = sum(inputs.map(route => routeFlows.get(route.connection.id) ?? 0))
+      const outflow = sum(outputs.map(route => routeFlows.get(route.connection.id) ?? 0))
+      if (Math.abs(inflow - outflow) > 1e-6) conservationViolations.push({ code: 'transport-imbalance', instanceId: instance.id })
+    }
+  }
 
   return {
     analyzed: cycleNodes.length === 0,
@@ -445,12 +641,15 @@ export function analyzeThroughput(draft, {
       outputStorage: 'required-route',
       power: 'not-modeled',
       transport: 'unlimited-unless-route-capacity-is-set',
+      transportDevices: 'equal-share-with-redistribution',
+      mixedBelts: 'not-analyzed',
       sourceAllocation: 'connection-order-first-come',
     },
     iterations,
     cycleInstanceIds: cycleNodes,
     materials,
     machines,
+    transportDevices: transportResults,
     connections: connectionResults,
     issues,
     conservation: { valid: conservationViolations.length === 0, violations: conservationViolations },

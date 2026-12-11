@@ -5,13 +5,27 @@
     "manifestUrl": "https://data.akedata.wiki/manifest.json",
     "gameVersion": "1.5.3",
     "hotfixVersion": "10506507-7",
-    "publishedAt": "2026-09-24T02:04:11.595820+00:00",
-    "retrievedAt": "2026-10-06T22:22:55+00:00",
+    "publishedAt": "2026-10-08T00:26:43+08:00",
+    "retrievedAt": "2026-10-09T16:12:07+00:00",
     "tableUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryBuildingTable.json",
     "textTableUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/I18nTextTable_CN.json",
-    "manifestSha256": "613a5a795ba77caacca4112a5066900b1c74ee9cd3ef88e325a1a23b77d29039",
+    "manifestSha256": "dc67157dd05760d540a017eb0c9c029897f372c9c757b32e34c0079d37386d4b",
     "buildingTableSha256": "0974bd95f3e9ebb028be19c896ef660eb1d5830c905b39744a7e9cd5b5563a53",
-    "textTableSha256": "eaca356e58c469c34bd2fab5a362195a58c1938eedb2d471b80ff0e0294d5921"
+    "textTableSha256": "eaca356e58c469c34bd2fab5a362195a58c1938eedb2d471b80ff0e0294d5921",
+    "logisticsTables": {
+      "FactoryGridRouterTable": {
+        "url": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridRouterTable.json",
+        "sha256": "8625dab70104d1c38966e3395f7da42f576d74e1eeec178056b2a54e0035f011"
+      },
+      "FactoryGridConnecterTable": {
+        "url": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridConnecterTable.json",
+        "sha256": "4a919b00968640adfe56184bfcf815723412685c9d92de7da35cf2442f9c7401"
+      },
+      "FactoryGridBeltTable": {
+        "url": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridBeltTable.json",
+        "sha256": "55500d9bcf3146ca971f9e846ba8be8f5fec069bd8e6f1db4b4aaa828fe4ae0e"
+      }
+    }
   },
   "machines": [
     {
@@ -5105,6 +5119,289 @@
           "facing": 180
         }
       ]
+    },
+    {
+      "buildingId": "log_splitter",
+      "name": "分流器",
+      "nameId": -6093601439199001502,
+      "footprint": {
+        "width": 1,
+        "depth": 1,
+        "height": 1
+      },
+      "ports": [
+        {
+          "index": 0,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "zmax"
+          ],
+          "facing": 180
+        },
+        {
+          "index": 0,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "xmax"
+          ],
+          "facing": 90
+        },
+        {
+          "index": 1,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "z0"
+          ],
+          "facing": 180
+        },
+        {
+          "index": 2,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "x0"
+          ],
+          "facing": 270
+        }
+      ],
+      "behavior": "splitter",
+      "msPerRound": 2000,
+      "sourceUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridRouterTable.json"
+    },
+    {
+      "buildingId": "log_converger",
+      "name": "汇流器",
+      "nameId": 8176634997331095704,
+      "footprint": {
+        "width": 1,
+        "depth": 1,
+        "height": 1
+      },
+      "ports": [
+        {
+          "index": 0,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "x0"
+          ],
+          "facing": 90
+        },
+        {
+          "index": 1,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "zmax"
+          ],
+          "facing": 180
+        },
+        {
+          "index": 2,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "xmax"
+          ],
+          "facing": 270
+        },
+        {
+          "index": 0,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "z0"
+          ],
+          "facing": 180
+        }
+      ],
+      "behavior": "merger",
+      "msPerRound": 2000,
+      "sourceUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridRouterTable.json"
+    },
+    {
+      "buildingId": "log_connector",
+      "name": "物流桥",
+      "nameId": -8115536227208747860,
+      "footprint": {
+        "width": 1,
+        "depth": 1,
+        "height": 1
+      },
+      "ports": [
+        {
+          "index": 0,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "zmax"
+          ],
+          "facing": 180
+        },
+        {
+          "index": 1,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "z0"
+          ],
+          "facing": 0
+        },
+        {
+          "index": 2,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "x0"
+          ],
+          "facing": 90
+        },
+        {
+          "index": 3,
+          "role": "input",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "xmax"
+          ],
+          "facing": 270
+        },
+        {
+          "index": 0,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "z0"
+          ],
+          "facing": 180
+        },
+        {
+          "index": 1,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "zmax"
+          ],
+          "facing": 0
+        },
+        {
+          "index": 2,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "xmax"
+          ],
+          "facing": 90
+        },
+        {
+          "index": 3,
+          "role": "output",
+          "medium": "belt",
+          "position": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "edges": [
+            "x0"
+          ],
+          "facing": 270
+        }
+      ],
+      "behavior": "bridge",
+      "msPerRound": 2000,
+      "sourceUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridConnecterTable.json"
+    },
+    {
+      "buildingId": "grid_belt_01",
+      "name": "传送带",
+      "nameId": 4038501459734707859,
+      "footprint": {
+        "width": 1,
+        "depth": 1,
+        "height": 1
+      },
+      "ports": [],
+      "behavior": "belt",
+      "msPerRound": 2000,
+      "sourceUrl": "https://data.akedata.wiki/public/1.5.3/10506507-7/TableCfg/FactoryGridBeltTable.json"
     }
   ]
 }

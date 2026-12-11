@@ -211,7 +211,21 @@ const styles = {
         borderColor: '#176a63',
         '& img, & > svg': { width: '100%', height: '100%', objectFit: 'contain', borderRadius: '2px' },
       },
+      '&.transport-port': {
+        width: '24%',
+        height: '24%',
+        minWidth: '6px',
+        minHeight: '6px',
+        border: 0,
+        borderRadius: 0,
+        boxShadow: 'none',
+        clipPath: 'polygon(50% 0, 100% 100%, 0 100%)',
+        '&.output.belt': { background: '#c06a1d' },
+        '&.disconnected': { outline: 'none', opacity: 0.45 },
+        '&.route-source': { outline: 'none', background: '#f2c94c' },
+      },
     },
+    '& .factory-machine-overlay.transport': { padding: '5px' },
   },
 }
 

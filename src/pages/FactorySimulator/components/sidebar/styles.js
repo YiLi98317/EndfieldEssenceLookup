@@ -176,6 +176,18 @@ const styles = {
       '& span': { overflowWrap: 'anywhere' },
       '& small': { color: '#778580', fontSize: '10px' },
     },
+    '& .factory-transport-flow': {
+      display: 'grid',
+      gap: '4px',
+      marginTop: '14px',
+      padding: '10px',
+      border: '1px solid #dce3e4',
+      borderRadius: '8px',
+      background: '#f8faf8',
+      '& h4': { margin: '0 0 4px', fontSize: '12px', '& span': { color: '#778580', fontWeight: 400, marginLeft: '4px' } },
+      '& p': { margin: 0, color: '#9a5b14', fontSize: '11px' },
+      '& small': { color: '#5f6f69', fontSize: '10px', overflowWrap: 'anywhere' },
+    },
   },
 }
 

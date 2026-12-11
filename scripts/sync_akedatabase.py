@@ -2,8 +2,10 @@
 """Fetch AKEDatabase factory tables and merge verified ports into factory.json.
 
 The public AKEDatabase manifest is the version source of truth.  The importer
-only uses the manifest, FactoryBuildingTable, and I18nTextTable_CN; it does not
-depend on a third-party planner's exported or inferred layout data.
+only uses the manifest, FactoryBuildingTable, the belt logistics tables
+(FactoryGridRouterTable, FactoryGridConnecterTable, FactoryGridBeltTable), and
+I18nTextTable_CN; it does not depend on a third-party planner's exported or
+inferred layout data.
 """
 
 from __future__ import annotations
@@ -23,6 +25,20 @@ FACTORY_PATH = ROOT / "src/data/factory.json"
 LAYOUT_PATH = ROOT / "src/data/akedatabase-machine-layouts.json"
 BASE_URL = "https://data.akedata.wiki"
 USER_AGENT = "EndfieldEssenceLookup/0.3 AKEDatabase importer"
+
+# Belt logistics devices live outside FactoryBuildingTable. Each table maps to
+# the behavior the simulator models for it.
+LOGISTICS_TABLES = {
+    "FactoryGridRouterTable": {"log_splitter": "splitter", "log_converger": "merger"},
+    "FactoryGridConnecterTable": {"log_connector": "bridge"},
+    "FactoryGridBeltTable": {"grid_belt_01": "belt"},
+}
+
+# Port `rotation.y` is the item flow direction: 0 = +z, 90 = +x, 180 = -z,
+# 270 = -x. An output sits on the edge it flows toward; an input sits on the
+# opposite edge.
+FLOW_EDGE = {0: "zmax", 90: "xmax", 180: "z0", 270: "x0"}
+OPPOSITE_EDGE = {"zmax": "z0", "z0": "zmax", "xmax": "x0", "x0": "xmax"}
 
 
 def fetch_json(url: str):
@@ -89,6 +105,77 @@ def normalize_port(raw: dict, role: str, width: int, depth: int) -> dict:
     }
 
 
+def edge_for_facing(facing, role: str) -> str | None:
+    try:
+        edge = FLOW_EDGE.get(int(facing) % 360)
+    except (TypeError, ValueError):
+        return None
+    if edge is None:
+        return None
+    return edge if role == "output" else OPPOSITE_EDGE[edge]
+
+
+def normalize_logistics_port(raw: dict, role: str, index: int) -> dict:
+    position = raw.get("position") or {}
+    facing = (raw.get("rotation") or {}).get("y")
+    edge = edge_for_facing(facing, role)
+    return {
+        "index": index,
+        "role": role,
+        "medium": "belt",
+        "position": {"x": int(position.get("x", 0)), "y": int(position.get("y", 0)), "z": int(position.get("z", 0))},
+        "edges": [edge] if edge else [],
+        "facing": facing,
+    }
+
+
+def normalize_logistics(tables: dict[str, dict], texts: dict, sources: dict[str, dict]) -> list[dict]:
+    layouts = []
+    for table_name, behaviors in LOGISTICS_TABLES.items():
+        for building_id, behavior in behaviors.items():
+            building = (tables.get(table_name) or {}).get(building_id)
+            if not building:
+                print(f"warning: {table_name} has no {building_id}")
+                continue
+            unit = building.get("gridUnitData") or building.get("beltData") or {}
+            name_info = unit.get("name") or {}
+            name_id = name_info.get("id")
+            size = building.get("range") or {"x": 1, "y": 1, "z": 1}
+            ports = [
+                normalize_logistics_port(port, "input", index)
+                for index, port in enumerate(building.get("inputPorts") or [])
+            ] + [
+                normalize_logistics_port(port, "output", index)
+                for index, port in enumerate(building.get("outputPorts") or [])
+            ]
+            layouts.append({
+                "buildingId": building_id,
+                "name": texts.get(str(name_id)) or name_info.get("text") or building_id,
+                "nameId": name_id,
+                "footprint": {"width": size.get("x", 1), "depth": size.get("z", 1), "height": size.get("y", 1)},
+                "ports": ports,
+                "behavior": behavior,
+                "msPerRound": unit.get("msPerRound"),
+                "sourceUrl": sources[table_name]["url"],
+            })
+    return layouts
+
+
+def check_facing_edges(layouts: list[dict]) -> list[str]:
+    """Confirm the facing convention against position-derived machine edges."""
+    mismatches = []
+    for layout in layouts:
+        if layout.get("behavior"):
+            continue
+        for port in layout["ports"]:
+            if port.get("medium") != "belt":
+                continue
+            edge = edge_for_facing(port.get("facing"), port["role"])
+            if edge is None or edge not in port["edges"]:
+                mismatches.append(f"{layout['buildingId']} {port['role']}-{port['index']} facing={port.get('facing')} edges={port['edges']}")
+    return mismatches
+
+
 def normalize_layouts(buildings: dict, texts: dict, source: dict) -> list[dict]:
     layouts = []
     for building_id, building in buildings.items():
@@ -152,11 +239,14 @@ def merge_factory(layouts: list[dict], source: dict) -> dict:
             "footprint": footprint,
             "ports": layout["ports"],
         }
+        if layout.get("behavior"):
+            machine["akedatabase"]["behavior"] = layout["behavior"]
+            machine["akedatabase"]["msPerRound"] = layout.get("msPerRound")
         # The local footprint is the 2D (width × depth) projection of the
         # game range. Keep the 3D height under the source-specific field.
         machine["footprint"] = {"width": footprint["width"], "height": footprint["depth"]}
         machine["footprintStatus"] = "sourced"
-        machine["footprintSource"] = source["tableUrl"]
+        machine["footprintSource"] = layout.get("sourceUrl") or source["tableUrl"]
     factory["akedatabase"] = {
         "source": source,
         "matchedMachines": matched,
@@ -182,6 +272,12 @@ def main() -> None:
     text_url = f"{table_base}/I18nTextTable_CN.json"
     buildings, building_hash = fetch_json(building_url)
     texts, text_hash = fetch_json(text_url)
+    logistics_tables = {}
+    logistics_sources = {}
+    for table_name in LOGISTICS_TABLES:
+        url = f"{table_base}/{table_name}.json"
+        logistics_tables[table_name], table_hash = fetch_json(url)
+        logistics_sources[table_name] = {"url": url, "sha256": table_hash}
     retrieved_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     source = {
         "provider": "AKEDatabase",
@@ -196,8 +292,14 @@ def main() -> None:
         "manifestSha256": manifest_hash,
         "buildingTableSha256": building_hash,
         "textTableSha256": text_hash,
+        "logisticsTables": logistics_sources,
     }
     layouts = normalize_layouts(buildings, texts, source)
+    mismatches = check_facing_edges(layouts)
+    for mismatch in mismatches:
+        print(f"facing/edge mismatch: {mismatch}")
+    print(f"Facing convention check: {len(mismatches)} mismatches")
+    layouts += normalize_logistics(logistics_tables, texts, logistics_sources)
     LAYOUT_PATH.write_text(json.dumps({"source": source, "machines": layouts}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not args.no_merge:
         FACTORY_PATH.write_text(json.dumps(merge_factory(layouts, source), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

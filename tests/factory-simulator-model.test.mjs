@@ -16,9 +16,20 @@ import {
   rotateInstance,
   serializeDraft,
   sanitizeDraft,
+  transportBehavior,
+  transportInputPortIds,
+  transportOutputPortIds,
   validateConnection,
   worldPortsForInstance,
 } from '../src/pages/FactorySimulator/domain/model.js'
+
+const SPLITTER = 165
+const MERGER = 337
+const BRIDGE = 164
+
+function portSides(instance) {
+  return Object.fromEntries(worldPortsForInstance(instance).map(port => [port.id, port.outwardDirections]))
+}
 
 test('sanitizes the V2 draft and preserves valid machine and conveyor state', () => {
   const draft = sanitizeDraft({
@@ -159,4 +170,67 @@ test('supports a directional warehouse to square to rectangular production chain
 
   assert.equal(draft.connections.length, 2)
   assert.deepEqual(draft.connections.map(connection => connection.from.instanceId), ['machine-1', 'machine-2'])
+})
+
+test('imports verified belt splitter, merger, and bridge behavior', () => {
+  assert.equal(transportBehavior(SPLITTER), 'splitter')
+  assert.equal(transportBehavior(MERGER), 'merger')
+  assert.equal(transportBehavior(BRIDGE), 'bridge')
+  assert.equal(transportBehavior(161), null)
+  assert.equal(transportBehavior(171), null)
+})
+
+test('rotating a splitter moves its port sides', () => {
+  let draft = placeInstance(emptyDraft(), SPLITTER, 210)
+  assert.deepEqual(portSides(draft.instances[0]), {
+    'input-0': ['south'],
+    'output-0': ['east'],
+    'output-1': ['north'],
+    'output-2': ['west'],
+  })
+  assert.deepEqual(worldPortsForInstance(draft.instances[0]).find(port => port.id === 'input-0').outwardCells, [230])
+
+  draft = rotateInstance(draft, draft.instances[0].id)
+  assert.deepEqual(portSides(draft.instances[0]), {
+    'input-0': ['west'],
+    'output-0': ['south'],
+    'output-1': ['east'],
+    'output-2': ['north'],
+  })
+  assert.deepEqual(worldPortsForInstance(draft.instances[0]).find(port => port.id === 'input-0').outwardCells, [209])
+})
+
+test('merger inputs feed its single output and bridge channels stay straight', () => {
+  assert.deepEqual(transportOutputPortIds(SPLITTER, 'input-0'), ['output-0', 'output-1', 'output-2'])
+  assert.deepEqual(transportInputPortIds(MERGER, 'output-0'), ['input-0', 'input-1', 'input-2'])
+
+  const bridge = placeInstance(emptyDraft(), BRIDGE, 210).instances[0]
+  const sides = portSides(bridge)
+  for (const input of worldPortsForInstance(bridge).filter(port => port.role === 'input')) {
+    const outputs = transportOutputPortIds(BRIDGE, input.id)
+    assert.equal(outputs.length, 1)
+    const opposite = { north: 'south', south: 'north', east: 'west', west: 'east' }[sides[input.id][0]]
+    assert.deepEqual(sides[outputs[0]], [opposite])
+  }
+})
+
+test('routes through a splitter survive a save and reload', () => {
+  let draft = placeInstance(emptyDraft(), 170, 249)
+  draft = placeInstance(draft, SPLITTER, 210)
+  draft = placeInstance(draft, 169, 128)
+  const warehouse = draft.instances[0]
+  const splitter = draft.instances[1]
+  const storage = draft.instances[2]
+  const warehouseOutput = worldPortsForInstance(warehouse).find(port => port.role === 'output')
+  const storageInput = worldPortsForInstance(storage).find(port => port.role === 'input')
+  draft = addConnection(draft, { instanceId: warehouse.id, portId: warehouseOutput.id }, { instanceId: splitter.id, portId: 'input-0' }, [230])
+  draft = addConnection(draft, { instanceId: splitter.id, portId: 'output-1' }, { instanceId: storage.id, portId: storageInput.id }, [190, 170, 150, 149])
+  assert.equal(draft.connections.length, 2)
+
+  const reloaded = deserializeDraft(serializeDraft(draft))
+  assert.deepEqual(reloaded.connections, draft.connections)
+
+  const backward = validateConnection(draft, { instanceId: splitter.id, portId: 'output-0' }, { instanceId: storage.id, portId: storageInput.id }, [230])
+  assert.equal(backward.valid, false)
+  assert.ok(backward.errors.some(error => error.code === 'source-facing'))
 })

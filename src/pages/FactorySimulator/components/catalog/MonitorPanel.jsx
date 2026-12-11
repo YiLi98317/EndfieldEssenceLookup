@@ -137,6 +137,36 @@ function TransportSection({ connections }) {
   )
 }
 
+function TransportDeviceSection({ devices }) {
+  const text = useFactoryText()
+  if (!devices.length) return null
+  return (
+    <MonitorSection id="factory-monitor-devices-title" title={text.monitorTransportDevices} note={text.monitorTransportDeviceNote}>
+      <div className="factory-monitor-routes">
+        {devices.map(device => (
+          <div className="factory-monitor-route" key={device.instanceId}>
+            <span>
+              <strong>{text.monitorTransportBehavior[device.behavior] ?? device.name} · {device.instanceId}</strong>
+              <small>
+                {device.mixed
+                  ? text.monitorMixed
+                  : device.itemIds.map(itemId => factoryItemById[itemId]?.name ?? itemId).join(', ') || text.monitorUnresolved}
+              </small>
+            </span>
+            <span>
+              {formatRate(device.throughputPerMinute)} {text.unitsShort}
+              <small>
+                {text.inputs}: {device.inputs.map(port => formatRate(port.flowRatePerMinute)).join(' + ') || '0'}
+                {' · '}{text.outputs}: {device.outputs.map(port => formatRate(port.flowRatePerMinute)).join(' + ') || '0'}
+              </small>
+            </span>
+          </div>
+        ))}
+      </div>
+    </MonitorSection>
+  )
+}
+
 function IssuesSection({ issues }) {
   const text = useFactoryText()
   if (!issues.length) return null
@@ -172,6 +202,7 @@ export default function MonitorPanel() {
         <SupplySection materials={Object.values(analysis.materials)} />
         <ProductionSection machines={analysis.machines} />
         <TransportSection connections={analysis.connections} />
+        <TransportDeviceSection devices={analysis.transportDevices ?? []} />
         <IssuesSection issues={analysis.issues} />
       </Box>
     </>

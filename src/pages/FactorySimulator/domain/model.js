@@ -40,6 +40,37 @@ export const validCell = cell => Number.isInteger(Number(cell)) && String(Number
 export const normalizeRotation = rotation => ((Number(rotation) || 0) % 360 + 360) % 360
 export const isConveyor = machineId => Number(machineId) === CONVEYOR_MACHINE_ID
 
+const TRANSPORT_BEHAVIORS = new Set(['splitter', 'merger', 'bridge'])
+
+export function transportBehavior(machineId) {
+  const behavior = machinesById[machineId]?.akedatabase?.behavior
+  return TRANSPORT_BEHAVIORS.has(behavior) ? behavior : null
+}
+
+export const isTransportDevice = machineId => transportBehavior(machineId) !== null
+
+// Splitters and mergers join every input to every output. A bridge keeps one
+// straight channel per flow direction so crossing belts never mix.
+function transportPortsLinked(behavior, input, output) {
+  return behavior === 'bridge' ? Number(input.facing) === Number(output.facing) : true
+}
+
+export function transportOutputPortIds(machineId, inputPortId) {
+  const behavior = transportBehavior(machineId)
+  const ports = machinesById[machineId]?.akedatabase?.ports ?? []
+  const input = ports.find(port => port.role === 'input' && portIdFor(port) === String(inputPortId))
+  if (!behavior || !input) return []
+  return ports.filter(port => port.role === 'output' && transportPortsLinked(behavior, input, port)).map(portIdFor)
+}
+
+export function transportInputPortIds(machineId, outputPortId) {
+  const behavior = transportBehavior(machineId)
+  const ports = machinesById[machineId]?.akedatabase?.ports ?? []
+  const output = ports.find(port => port.role === 'output' && portIdFor(port) === String(outputPortId))
+  if (!behavior || !output) return []
+  return ports.filter(port => port.role === 'input' && transportPortsLinked(behavior, port, output)).map(portIdFor)
+}
+
 // Catalog footprints are stored in their unrotated orientation. A placed
 // instance owns its rotation, so the occupied rectangle is derived from it.
 export function footprintFor(machineId) {
@@ -149,6 +180,12 @@ export function worldPortsForInstance(instance) {
       outwardDirections: [...new Set((port.edges ?? []).map(directionForEdge).filter(Boolean).map(direction => rotateDirection(direction, instance.rotation)))],
     }
   }).filter(Boolean)
+}
+
+// A 1x1 transport device has one port per side and role, so the belt cell a
+// route arrives from or leaves into identifies the port.
+export function portFacingCell(instance, role, cell) {
+  return worldPortsForInstance(instance).find(port => port.role === role && port.outwardCells.includes(Number(cell))) ?? null
 }
 
 function endpointPort(draft, endpoint, expectedRole) {

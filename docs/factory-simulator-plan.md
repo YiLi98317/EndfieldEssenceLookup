@@ -1,12 +1,12 @@
 # Factory simulator development plan
 
-Date: October 7, 2026
+Date: October 9, 2026
 
 ## Current progress
 
 ### Data foundation — complete
 
-- `src/data/factory.json` contains the 102-entry local equipment catalog with sourced footprints and AKEDatabase layout metadata where available.
+- `src/data/factory.json` contains the 102-entry local equipment catalog with sourced footprints and AKEDatabase layout metadata where available. 96 entries are matched; the belt, splitter, merger, and bridge now come from the AKEDatabase logistics tables (`FactoryGridBeltTable`, `FactoryGridRouterTable`, `FactoryGridConnecterTable`). The item filter and the five pipe devices remain unmatched.
 - `src/data/akedatabase-item-catalog.json` contains 356 canonical AKEDB item records, with 288 bundled item icons under `public/images/items/`.
 - `src/data/akedatabase-factory-recipes.json` contains 317 machine recipes across 18 production machines, plus 102 manual recipes, 67 hub recipes, 10 auxiliary-machine capability records, and 399 referenced items.
 - Refresh scripts remain `scripts/sync_akedatabase.py`, `scripts/sync_akedatabase_items.py`, and `scripts/sync_akedatabase_recipes.py`.
@@ -26,14 +26,18 @@ Clicking **仓库取货口** opens a searchable picker using AKEDB factory item 
 
 The configured warehouse output port now replaces its `O` marker with the selected item's icon. The picker uses a fixed 24px icon box and consistent row sizing so item icons remain visually aligned despite different source-image padding. Connected warehouse sources are consumed by the steady-state analyzer; an unconnected source remains a configured source with no injected flow.
 
+### Belt splitter, merger, and bridge — complete
+
+The first Milestone 6 slice is implemented; see that section below for behavior and limits.
+
 ### Verification
 
-- `npm run test:factory` passes eighteen V2 model, recipe, and throughput tests covering save/reload sanitization, occupancy, collisions, rotation, loose conveyors, directional route validation, route recovery, machine compatibility, rate calculation, recipe search, manual/hub catalog coverage, material bottlenecks, shared supply budgets, route-length invariance, and conservation.
-- Focused ESLint, `npm run build`, and `git diff --check` pass.
+- `npm run test:factory` passes forty model, recipe, store, and throughput tests covering save/reload sanitization, occupancy, collisions, rotation, loose conveyors, directional route validation, route recovery, machine compatibility, rate calculation, recipe search, manual/hub catalog coverage, material bottlenecks, shared supply budgets, route-length invariance, conservation, and splitter/merger/bridge routing and flow.
+- Focused ESLint (`npx eslint src/pages/FactorySimulator tests`), `npm run build`, and `git diff --check` pass. A browser check confirmed transport port markers, the monitor's transport device section, and the selected-device flow panel.
 
 ### Next sequence
 
-1. Extended directed transport network behavior.
+1. Remaining Milestone 6 work: item filter, pipes, mixed belts, and a verified belt capacity.
 2. Dataset coverage and release verification.
 
 ## Phase 2 assessment — complete
@@ -173,7 +177,39 @@ Done when: changing one material's budget changes the reference chain's achievab
 
 This is follow-on transport work beyond the completed route-editing and connection-validation slice. It is not required to close Milestone 4 or to begin supported-network throughput analysis.
 
-Tasks:
+### Implemented first slice: belt splitter, merger, and bridge
+
+- **Data.** `scripts/sync_akedatabase.py` fetches the AKEDatabase belt logistics tables and records their URLs and hashes. Run it pinned with `--game-version 1.5.3 --hotfix 10506507-7` to refresh without changing the snapshot.
+  - Imported devices: `log_splitter` (分流器: 1 input, 3 outputs), `log_converger` (汇流器: 3 inputs, 1 output), `log_connector` (物流桥: 4 inputs, 4 outputs), and `grid_belt_01` (传送带).
+  - Each gets an `akedatabase.behavior` field plus the raw `msPerRound`.
+- **Port direction.** Port `rotation.y` is the item flow direction: 0 = +z/south, 90 = +x/east, 180 = -z/north, 270 = -x/west.
+  - An output sits on the side it flows toward; an input sits on the opposite side.
+  - The importer checks this convention against every production machine's position-derived edges. It currently reports zero mismatches.
+- **Model.**
+  - `transportBehavior`, `transportOutputPortIds`, and `transportInputPortIds` in `domain/model.js` describe how ports connect inside a device.
+  - Splitters and mergers join every input to every output.
+  - A bridge links an input only to the output with the same flow direction, so crossing belts stay separate.
+  - The devices are placed and rotated as normal 1x1 instances, and routes use the existing validation.
+- **Editing.**
+  - Transport devices show a small triangle per port pointing in its flow direction, offset to its side. On a bridge, each side's input and output are placed next to each other.
+  - While drawing a route, clicking the device cell, or any of its input markers, connects to the input facing the last belt cell.
+- **Analysis.**
+  - `domain/throughput.js` treats transport devices as graph nodes. A transport output carries the single material entering its channel.
+  - A merger that receives different materials reports `mixed-belt-unsupported`. Its output stays unresolved with zero flow.
+  - Demand propagates backward: a splitter input demands the sum of its outputs.
+  - Flow is allocated forward with an equal split. A share an output cannot take goes to the others, which approximates the game skipping blocked belts.
+  - When a device cannot pass on everything offered, the inputs are capped and the pass repeats until flow in equals flow out. Per-device conservation is checked.
+  - Other issues reported: `transport-missing-input` (outputs connected without an input) and `blocked-transport-output` (an input whose channel has no connected output).
+- **Results.** The monitor lists each splitter, merger, and bridge with per-port flow. Selecting one in the sidebar shows its inputs, outputs, and throughput.
+
+### Remaining tasks
+
+- Item filter (物品准入口, `FactoryBoxValveTable`/`log_conditioner`) with per-instance item and amount configuration.
+- Pipes and pipe splitter/merger/bridge/filter (`FactoryLiquid*` tables), including pipe route editing.
+- Mixed-material belts: per-item flow vectors and delivery to matching recipe inputs.
+- Belt capacity. AKEDatabase lists `msPerRound: 2000` for belts and these devices, which probably means 1 item per 2 s (30/min). It is stored but not applied. Treat it as a capacity only after confirming the meaning.
+
+Original tasks:
 
 - Derive directed connections from world-space ports, adjacency, facing, and compatible transport media. Merely touching a machine's body does not create a connection.
 - Give belts explicit inlet/outlet topology, including supported bends. Do not assume every adjacent belt connects.
@@ -208,4 +244,7 @@ Use meaningful checks for each milestone: geometry rotations and collisions; V2 
 
 ## Immediate next task
 
-Begin the extended directed transport network work: model verified belt inlet/outlet topology and explicit device behavior before adding merges, splits, bridges, mixed belts, or pipes to throughput analysis.
+Continue Milestone 6 with the remaining tasks listed there. Two decisions come first:
+
+- Whether to apply the 30/min belt capacity derived from `msPerRound`.
+- Whether mixed belts or the item filter comes next. The filter is the smaller step, and it is what makes mixed belts manageable in game.

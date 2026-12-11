@@ -84,6 +84,33 @@ test('finishing a route adds a connection; an invalid route reports its error co
   assert.equal(store.getState().message, 'routeConnected')
 })
 
+test('clicking a transport device finishes a route at the input facing the last belt cell', () => {
+  let draft = placeInstance(emptyDraft(), 170, 360)
+  draft = placeInstance(draft, 337, 301)
+  const warehouse = draft.instances[0]
+  const merger = draft.instances[1]
+  const store = createFactoryStore({ draft })
+  const output = worldPortsForInstance(warehouse).find(port => port.role === 'output')
+
+  store.getState().clickPort(warehouse, output)
+  ;[341, 321].forEach(cell => store.getState().clickCell(cell))
+  store.getState().clickCell(301)
+
+  const [connection] = store.getState().draft.connections
+  const southInput = worldPortsForInstance(merger).find(port => port.role === 'input' && port.outwardCells.includes(321))
+  assert.equal(store.getState().message, 'routeConnected')
+  assert.equal(connection.to.instanceId, merger.id)
+  assert.equal(connection.to.portId, southInput.id)
+
+  store.getState().clickPort(warehouse, output)
+  assert.equal(store.getState().message, 'routeStart')
+  store.getState().extendRoute(381)
+  store.getState().extendRoute(382)
+  const westInput = worldPortsForInstance(merger).find(port => port.role === 'input' && port.outwardCells.includes(300))
+  store.getState().clickPort(merger, westInput)
+  assert.equal(store.getState().message, 'routeErrors.target-facing')
+})
+
 test('assigning a recipe is rejected for an incompatible machine', () => {
   const { draft, component } = warehouseAndComponent()
   const store = createFactoryStore({ draft })

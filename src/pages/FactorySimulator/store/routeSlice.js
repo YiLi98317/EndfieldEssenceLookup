@@ -1,7 +1,18 @@
-import { SIZE, addConnection, instanceById, portIdFor, validateConnection, worldPortsForInstance, connectionErrorCode } from '../domain/model.js'
+import { SIZE, addConnection, instanceById, isTransportDevice, portFacingCell, portIdFor, validateConnection, worldPortsForInstance, connectionErrorCode } from '../domain/model.js'
 import { selectCellIndex } from './selectors.js'
 
 const routeError = code => `routeErrors.${code}`
+
+function finishRoute(set, get, instance, port) {
+  const { routeDraft, draft } = get()
+  const endpoint = { instanceId: instance.id, portId: portIdFor(port) }
+  const validation = validateConnection(draft, routeDraft.from, endpoint, routeDraft.path)
+  if (!validation.valid) {
+    set({ message: routeError(connectionErrorCode(validation)) })
+    return
+  }
+  set({ draft: addConnection(draft, routeDraft.from, endpoint, routeDraft.path), routeDraft: null, message: 'routeConnected' })
+}
 
 export const createRouteSlice = (set, get) => ({
   routeDraft: null,
@@ -9,7 +20,7 @@ export const createRouteSlice = (set, get) => ({
   cancelRoute: () => set({ routeDraft: null, message: null }),
 
   clickPort: (instance, port) => {
-    const { routeDraft, draft } = get()
+    const { routeDraft } = get()
     const endpoint = { instanceId: instance.id, portId: portIdFor(port) }
     if (!routeDraft) {
       if (port.role !== 'output') {
@@ -29,12 +40,11 @@ export const createRouteSlice = (set, get) => ({
       set({ message: routeError('backwardTarget') })
       return
     }
-    const validation = validateConnection(draft, routeDraft.from, endpoint, routeDraft.path)
-    if (!validation.valid) {
-      set({ message: routeError(connectionErrorCode(validation)) })
-      return
-    }
-    set({ draft: addConnection(draft, routeDraft.from, endpoint, routeDraft.path), routeDraft: null, message: 'routeConnected' })
+    const lastCell = routeDraft.path.at(-1)
+    const facingPort = isTransportDevice(instance.machineId) && lastCell !== undefined
+      ? portFacingCell(instance, 'input', lastCell)
+      : null
+    finishRoute(set, get, instance, facingPort ?? port)
   },
 
   extendRoute: cell => {
@@ -47,11 +57,19 @@ export const createRouteSlice = (set, get) => ({
       return
     }
     const { placement, route } = selectCellIndex(draft).cells[cell]
+    const previous = routeDraft.path.at(-1)
+    if (placement && previous !== undefined && isTransportDevice(placement.machineId)) {
+      const target = instanceById(draft.instances, placement.id)
+      const port = portFacingCell(target, 'input', previous)
+      if (port) {
+        finishRoute(set, get, target, port)
+        return
+      }
+    }
     if (placement || route) {
       set({ message: routeError('blocked') })
       return
     }
-    const previous = routeDraft.path.at(-1)
     if (previous === undefined) {
       if (!sourcePort.outwardCells.includes(cell)) {
         set({ message: routeError('sourceFacing') })

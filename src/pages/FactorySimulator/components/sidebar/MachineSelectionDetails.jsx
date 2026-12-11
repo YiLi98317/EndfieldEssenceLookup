@@ -1,12 +1,12 @@
 import { Button, Chip } from '@mui/material'
 import RotateRightIcon from '@mui/icons-material/RotateRight'
 import { useShallow } from 'zustand/react/shallow'
-import { WAREHOUSE_PICKUP_MACHINE_ID, isConveyor } from '../../domain/model'
+import { WAREHOUSE_PICKUP_MACHINE_ID, isConveyor, isTransportDevice } from '../../domain/model'
 import { factoryItemById } from '../../domain/recipes'
 import { factoryActions, useFactoryStore } from '../../store/factoryStore'
-import { selectMachineRecipes, selectSelectedInstance } from '../../store/selectors'
+import { selectMachineRecipes, selectSelectedInstance, selectThroughput } from '../../store/selectors'
 import { useFactoryText } from '../../hooks/useFactoryText'
-import { formatFootprint } from '../../utils/display'
+import { formatFootprint, formatRate } from '../../utils/display'
 import ItemImage from '../shared/ItemImage'
 import MachineImage from '../shared/MachineImage'
 import RecipeCard from '../shared/RecipeCard'
@@ -34,8 +34,30 @@ function WarehouseOutput({ instance }) {
   )
 }
 
+function TransportFlow({ instanceId }) {
+  const text = useFactoryText()
+  const device = useFactoryStore(state => selectThroughput(state.draft).transportDevices?.find(item => item.instanceId === instanceId))
+  if (!device) return null
+  const ports = [...device.inputs.map(port => ({ ...port, role: text.inputs })), ...device.outputs.map(port => ({ ...port, role: text.outputs }))]
+
+  return (
+    <div className="factory-transport-flow">
+      <h4>{text.transportFlow} <span>{formatRate(device.throughputPerMinute)} {text.unitsShort}</span></h4>
+      {device.mixed && <p>{text.monitorIssueCodes['mixed-belt-unsupported']}</p>}
+      {ports.length
+        ? ports.map(port => (
+          <small key={`${port.role}-${port.routeId}`}>
+            {port.role} · {port.routeId} · {factoryItemById[port.itemId]?.name ?? text.monitorUnresolved} · {formatRate(port.flowRatePerMinute)} {text.unitsShort}
+          </small>
+        ))
+        : <small>{text.monitorNoRoutes}</small>}
+    </div>
+  )
+}
+
 function placementHint(selection, text) {
   if (isConveyor(selection.machineId)) return text.conveyorHint
+  if (isTransportDevice(selection.machineId)) return text.transportHint
   return selection.instanceId == null ? text.placeHint : text.moveHint
 }
 
@@ -69,6 +91,7 @@ export default function MachineSelectionDetails({ machine }) {
         />
       )}
       {placed && Number(machine.id) === WAREHOUSE_PICKUP_MACHINE_ID && <WarehouseOutput instance={instance} />}
+      {placed && isTransportDevice(machine.id) && <TransportFlow instanceId={selection.instanceId} />}
       {showRecipes && (
         <div className="factory-selected-recipes">
           <h4>{text.machineRecipes} <span>{recipes.length}</span></h4>

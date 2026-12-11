@@ -12,14 +12,15 @@ function isPortConnected(connections, instanceId, portId) {
   )
 }
 
-export default function PortMarker({ placed, port, left, top }) {
+export default function PortMarker({ placed, port, left, top, flowAngle = null }) {
   const text = useFactoryText()
   const { id, machineId, anchor, rotation, recipeId, config } = placed
   const portId = portIdFor(port)
   const draft = useFactoryStore(state => state.draft)
   const routeSource = useFactoryStore(state => state.routeDraft?.from?.instanceId === id && state.routeDraft.from.portId === portId)
   const connected = isPortConnected(draft.connections, id, portId)
-  const itemId = port.medium === 'belt'
+  const transport = flowAngle !== null
+  const itemId = port.medium === 'belt' && !transport
     ? itemIdForPort(draft, { id, machineId, recipeId, config }, { ...port, id: portId })
     : null
   const item = itemId ? factoryItemById[itemId] : null
@@ -27,6 +28,7 @@ export default function PortMarker({ placed, port, left, top }) {
     'factory-port-marker',
     port.role,
     port.medium,
+    transport && 'transport-port',
     item && 'item-port',
     connected ? 'connected' : 'disconnected',
     routeSource && 'route-source',
@@ -43,15 +45,16 @@ export default function PortMarker({ placed, port, left, top }) {
     <button
       type="button"
       className={className}
-      style={{ left: `${left}%`, top: `${top}%` }}
+      style={{ left: `${left}%`, top: `${top}%`, ...(transport && { transform: `translate(-50%, -50%) rotate(${flowAngle}deg)` }) }}
       title={title}
+      aria-label={title}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => {
         event.stopPropagation()
         factoryActions().clickPort({ id, machineId, anchor, rotation }, port)
       }}
     >
-      {item ? <ItemImage item={item} /> : port.role === 'input' ? 'I' : 'O'}
+      {transport ? null : item ? <ItemImage item={item} /> : port.role === 'input' ? 'I' : 'O'}
     </button>
   )
 }

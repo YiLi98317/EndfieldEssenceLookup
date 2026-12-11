@@ -11,6 +11,7 @@
     "dev": "vite",
     "dev:desktop": "concurrently -k -n WEB,DESKTOP \"npm:dev\" \"wait-on http://localhost:5173 && electron .\"",
     "build": "vite build",
+    "test:factory": "node --test tests/factory-simulator-*.test.mjs",
     "lint": "eslint .",
     "dist": "npm run build && electron-builder --publish never"
   },
@@ -21,7 +22,8 @@
     "@mui/material": "^7.3.7",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router": "^8.4.0"
+    "react-router": "^8.4.0",
+    "zustand": "^5.0.15"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

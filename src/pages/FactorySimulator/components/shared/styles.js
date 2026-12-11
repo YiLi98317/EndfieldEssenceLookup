@@ -1,0 +1,57 @@
+const styles = {
+  recipeCard: {
+    flex: '0 0 auto',
+    border: '1px solid #e2e7e4',
+    borderRadius: '8px',
+    background: '#f8faf8',
+    padding: '10px',
+    '&.selected': { borderColor: 'var(--factory-accent)', background: '#e6f0eb' },
+    '&.compact': { padding: '8px', marginBottom: '7px', background: '#f8faf8' },
+    '& .factory-recipe-heading': {
+      display: 'flex',
+      alignItems: 'flex-start',
+      justifyContent: 'space-between',
+      gap: '8px',
+      '& strong': { display: 'block', fontSize: '12px', lineHeight: 1.35 },
+      '& small': { display: 'block', color: '#778580', fontSize: '10px', marginTop: '3px' },
+    },
+    '& .factory-recipe-io': {
+      display: 'grid',
+      gridTemplateColumns: '1fr 1fr',
+      gap: '8px',
+      marginTop: '9px',
+      '& > div': { minWidth: 0 },
+    },
+    '& .factory-recipe-label': {
+      display: 'block',
+      color: 'var(--factory-accent)',
+      fontSize: '10px',
+      fontWeight: 700,
+      marginBottom: '4px',
+      textTransform: 'uppercase',
+    },
+    '& .factory-recipe-item': {
+      display: 'grid',
+      gridTemplateColumns: '24px minmax(0, 1fr)',
+      alignItems: 'center',
+      columnGap: '5px',
+      minHeight: '28px',
+      fontSize: '10px',
+      '& img, & > svg': { gridRow: 'span 2', width: '24px', height: '24px', objectFit: 'contain' },
+      '& span': { overflowWrap: 'anywhere', lineHeight: 1.25 },
+      '& small': { color: '#778580', fontSize: '9px' },
+    },
+    '& .factory-recipe-footer': {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '6px',
+      color: '#657573',
+      fontSize: '10px',
+      marginTop: '9px',
+      '& button': { fontSize: '10px', minHeight: '28px', padding: '3px 8px' },
+    },
+  },
+}
+
+export default styles

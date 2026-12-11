@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.7",
+    "title": null,
+    "titleZh": null,
+    "releaseDate": "2026-12-11",
+    "images": { "title": "title.png", "timeline": "timeline.png", "content": "content.jpg" },
+    "contentWidth": 1849,
+    "timelineWidth": 1920
+  },
+  {
     "version": "1.6",
     "title": null,
     "titleZh": null,
